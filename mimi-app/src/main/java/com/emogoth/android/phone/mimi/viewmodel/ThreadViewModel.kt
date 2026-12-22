@@ -20,7 +20,10 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
     private var lastReadPosition = -1
     private var bookmarked = false
 
-    var firstFetchComplete = false
+    /** False until the saved history row has been read, so [lastReadPos] isn't meaningful yet. */
+    @Volatile
+    var historyLoaded = false
+        private set
     var userPosts = dataSource.userPosts
 
     fun watchThread(): Flowable<ChanThread> {
@@ -29,8 +32,12 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
                 HistoryTableConnection.observeThread(boardName, threadId)
                         .startWith(History()),
                 BiFunction<ChanThread, History, ChanThread> { updatedThread, history ->
-                    lastReadPosition = history.lastReadPosition
-                    bookmarked = history.watched
+                    // The empty History() above only lets posts through early; it isn't saved state.
+                    if (history.threadId == threadId) {
+                        lastReadPosition = history.lastReadPosition
+                        bookmarked = history.watched
+                        historyLoaded = true
+                    }
                     if (this.thread.posts.size < updatedThread.posts.size) {
                         this.thread.posts.clear()
                         this.thread.posts.addAll(updatedThread.posts)

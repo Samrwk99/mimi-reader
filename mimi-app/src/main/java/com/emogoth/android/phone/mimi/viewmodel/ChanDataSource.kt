@@ -36,6 +36,11 @@ open class ChanDataSource {
 
     fun watchThread(boardName: String, threadId: Long): Flowable<ChanThread> {
         return PostTableConnection.watchThread(threadId)
+                // Room re-sends this list when any thread is saved. Rows get new ids when a thread is
+                // replaced, so equal ids mean nothing changed and parsing it all again is wasted work.
+                .distinctUntilChanged { old, new ->
+                    old.size == new.size && old.indices.all { old[it].id == new[it].id }
+                }
                 .flatMap { Flowable.just(PostTableConnection.convertDbPostsToChanThread(boardName, threadId, it)) }
                 .flatMap { chanThread ->
                     UserPostTableConnection.fetchPosts(chanThread.boardName, chanThread.threadId)

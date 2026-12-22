@@ -19,6 +19,7 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
     companion object {
         val TAG: String = GalleryViewModel::class.java.simpleName
         const val DOWNLOAD_DIR = "full_images"
+        private const val MAX_CACHE_BYTES = 256L * 1024L * 1024L
         private const val STATE_VIDEO_MUTED = "gallery_video_muted"
         private const val STATE_PDF_VIEWPORTS = "gallery_pdf_viewports"
 
@@ -141,8 +142,8 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
         downloadManager?.prioritize(position)
     }
 
-    fun removeDownloadListener(id: Long) {
-        downloadManager?.removeListener(id)
+    fun removeDownloadListener(id: Long, listener: DownloadListener) {
+        downloadManager?.removeListener(id, listener)
     }
 
     fun isEmpty(): Boolean {
@@ -203,7 +204,8 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
         }
 
         if (!keepFiles) {
-            MimiUtil.deleteRecursive(baseFilePath, true)
+            // Keep recent files so reopening media doesn't download it all again.
+            Schedulers.io().scheduleDirect { trimGalleryCache(baseFilePath, MAX_CACHE_BYTES) }
         }
     }
 

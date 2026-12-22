@@ -38,7 +38,7 @@ class DownloadManager(
 ) {
     companion object {
         val TAG = DownloadManager::class.java.simpleName
-        const val BUFFER_SIZE = 1024L
+        const val BUFFER_SIZE = 64 * 1024L
     }
 
     private val stateLock = Any()
@@ -54,7 +54,15 @@ class DownloadManager(
     }
 
     fun prioritize(position: Int) {
-        queue.prioritize(position)
+        // Stop preloads that are now far from the visible item, so they don't hold up the one the
+        // user is looking at. They go back in the queue.
+        val abandoned = synchronized(stateLock) {
+            if (destroyed) {
+                return
+            }
+            queue.prioritize(position).mapNotNull { subscriberMap.remove(it) }
+        }
+        abandoned.forEach { it.cancel() }
         drainQueue()
     }
 
@@ -86,8 +94,9 @@ class DownloadManager(
         return item
     }
 
-    fun removeListener(id: Long) {
-        callbackMap.remove(id)
+    fun removeListener(id: Long, listener: DownloadListener) {
+        // Another page may already be listening for this item.
+        callbackMap.remove(id, listener)
     }
 
     fun retry(item: DownloadItem) {
@@ -223,8 +232,14 @@ internal class GalleryDownloadQueue(
     concurrentDownloads: Int,
     initialPosition: Int = 0
 ) {
+    companion object {
+        /** Preload this many items either side of the visible one, not the whole thread. */
+        const val PRELOAD_DISTANCE = 4
+    }
+
     private val maxConcurrent = concurrentDownloads.coerceAtLeast(0)
     private val positions = downloadItems.mapIndexed { index, item -> item.id to index }.toMap()
+    private val itemsById = downloadItems.associateBy { it.id }
     private val pending = ArrayList(downloadItems.distinctBy { it.id })
     private val active = HashSet<Long>()
     private var focusPosition = normalizedPosition(initialPosition)
@@ -233,10 +248,16 @@ internal class GalleryDownloadQueue(
         reorderPending()
     }
 
+    /** Returns the active items that are now out of range; they are pending again. */
     @Synchronized
-    fun prioritize(position: Int) {
+    fun prioritize(position: Int): List<Long> {
         focusPosition = normalizedPosition(position)
+        val abandoned = active.filter { distance(it) > PRELOAD_DISTANCE }
+        for (id in abandoned) {
+            itemsById[id]?.let { requeue(it) }
+        }
         reorderPending()
+        return abandoned
     }
 
     @Synchronized
@@ -248,7 +269,10 @@ internal class GalleryDownloadQueue(
 
         val selected = pending
                 .asSequence()
-                .filter { preloadEnabled || requestedIds.contains(it.id) }
+                .filter {
+                    requestedIds.contains(it.id) ||
+                            (preloadEnabled && distance(it.id) <= PRELOAD_DISTANCE)
+                }
                 .take(availableSlots)
                 .toList()
         if (selected.isEmpty()) {
@@ -297,6 +321,8 @@ internal class GalleryDownloadQueue(
         pending.clear()
     }
 
+    private fun distance(id: Long): Int = abs((positions[id] ?: Int.MAX_VALUE) - focusPosition)
+
     private fun normalizedPosition(position: Int): Int {
         if (positions.isEmpty()) {
             return 0
@@ -307,7 +333,7 @@ internal class GalleryDownloadQueue(
     private fun reorderPending() {
         pending.sortWith(
                 compareBy<DownloadItem> {
-                    abs((positions[it.id] ?: Int.MAX_VALUE) - focusPosition)
+                    distance(it.id)
                 }.thenBy {
                     val position = positions[it.id] ?: Int.MAX_VALUE
                     if (position >= focusPosition) 0 else 1
@@ -326,6 +352,8 @@ fun downloadToFile(
         val existingFileIsComplete = file != null && file.exists() && file.length() > 0L &&
                 (expectedSize <= 0L || file.length() == expectedSize)
         if (existingFileIsComplete) {
+            // Keeps recently viewed files at the front when the gallery cache is trimmed.
+            file?.setLastModified(System.currentTimeMillis())
             emitter.onComplete()
             return@create
         }
@@ -333,8 +361,8 @@ fun downloadToFile(
             file.delete()
         }
 
-        val partialFile = file?.let { File(it.parentFile, "${it.name}.part") }
-        partialFile?.delete()
+        // A unique name, so a cancelled download still cleaning up can't delete its replacement.
+        val partialFile = file?.let { File(it.parentFile, "${it.name}.${System.nanoTime()}.part") }
 
         val req = Request.Builder().url(url).get().build()
         val call = client.newCall(req)
@@ -363,11 +391,12 @@ fun downloadToFile(
                         val source = body.source()
                         partialFile.parentFile?.mkdirs()
                         var totalBytes = 0L
+                        var lastProgress = -1
                         partialFile.sink().buffer().use { sink ->
                             while (!emitter.isCancelled) {
                                 val count = source.read(sink.buffer, DownloadManager.BUFFER_SIZE)
                                 if (count == -1L) break
-                                sink.emit()
+                                sink.emitCompleteSegments()
 
                                 totalBytes += count
                                 val progressLength = if (expectedSize > 0L) expectedSize else contentLength
@@ -375,7 +404,10 @@ fun downloadToFile(
                                     val progress = ((totalBytes.toFloat() / progressLength) * 100)
                                             .toInt()
                                             .coerceIn(0, 100)
-                                    emitter.onNext(progress)
+                                    if (progress != lastProgress) {
+                                        lastProgress = progress
+                                        emitter.onNext(progress)
+                                    }
                                 }
                             }
                         }
@@ -414,6 +446,24 @@ fun downloadToFile(
         })
     }, BackpressureStrategy.BUFFER)
 }
+
+/** Deletes the least recently used gallery files once they take up more than [maxBytes]. */
+internal fun trimGalleryCache(directory: File, maxBytes: Long, nowMillis: Long = System.currentTimeMillis()) {
+    val files = directory.listFiles { file -> file.isFile }?.toList() ?: return
+    val (partial, complete) = files.partition { it.name.endsWith(".part") }
+    // Partial files are only left behind when the app is killed; a recent one may be in use.
+    partial.filter { nowMillis - it.lastModified() > STALE_PARTIAL_MILLIS }.forEach { it.delete() }
+
+    var total = 0L
+    for (file in complete.sortedByDescending { it.lastModified() }) {
+        total += file.length()
+        if (total > maxBytes) {
+            file.delete()
+        }
+    }
+}
+
+private const val STALE_PARTIAL_MILLIS = 60 * 60 * 1000L
 
 class MediaDownloadHttpException(val statusCode: Int, url: String) :
         IOException("HTTP $statusCode while downloading $url")
