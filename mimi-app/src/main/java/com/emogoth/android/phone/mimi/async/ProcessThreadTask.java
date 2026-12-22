@@ -28,7 +28,9 @@ import com.mimireader.chanlib.models.ChanPost;
 import com.mimireader.chanlib.models.ChanThread;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import io.reactivex.Observable;
 import io.reactivex.functions.Function;
@@ -142,6 +144,13 @@ public class ProcessThreadTask {
                 .setHighlightColor(MimiUtil.getInstance().getHighlightColor())
                 .setLinkColor(MimiUtil.getInstance().getLinkColor());
 
+        final Map<Long, ChanPost> postsById = new HashMap<>(posts.size() * 2);
+        for (ChanPost post : posts) {
+            if (!postsById.containsKey(post.getNo())) {
+                postsById.put(post.getNo(), post);
+            }
+        }
+
         for (int i = 0; i < posts.size(); i++) {
             final ChanPost post = new ChanPost(posts.get(i));
             post.setDisplayedName(FourChanUtil.getUserName(
@@ -163,11 +172,9 @@ public class ProcessThreadTask {
             if (post.getRepliesTo() != null) {
                 for (final String replyPostId : post.getRepliesTo()) {
                     try {
-                        final int index = MimiUtil.findPostPositionById(Integer.valueOf(replyPostId), posts);
-                        if (index >= 0) {
-                            if (!posts.get(index).getRepliesFrom().contains(post)) {
-                                posts.get(index).addReplyFrom(post);
-                            }
+                        final ChanPost repliedTo = postsById.get(Long.valueOf(replyPostId));
+                        if (repliedTo != null && !repliedTo.getRepliesFrom().contains(post)) {
+                            repliedTo.addReplyFrom(post);
                         }
                     } catch (NumberFormatException e) {
                         // ignore

@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import javax.net.SocketFactory;
 
 import okhttp3.Cache;
+import okhttp3.Dispatcher;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -53,18 +54,24 @@ public class HttpClientFactory {
     private static final int API_CALL_TIMEOUT_SECONDS = 60;
     private static final int DOWNLOAD_CONNECT_TIMEOUT_SECONDS = 30;
     private static final int DOWNLOAD_IO_TIMEOUT_SECONDS = 90;
+    private static final int IMAGE_CONNECT_TIMEOUT_SECONDS = 10;
+    private static final int IMAGE_IO_TIMEOUT_SECONDS = 20;
+    // OkHttp allows 5 per host by default, which is slow for a thread full of tiny thumbnails.
+    private static final int MAX_IMAGE_REQUESTS_PER_HOST = 10;
 
     private static final HttpClientFactory ourInstance = new HttpClientFactory();
     private OkHttpClient apiClient;
     private OkHttpClient downloadClient;
+    private OkHttpClient imageClient;
     private SharedPrefsCookiePersistor cookiePersistor;
     private final ApiRequestLimiter apiRequestLimiter = new ApiRequestLimiter();
+    private final MediaRateLimitInterceptor mediaRateLimiter = new MediaRateLimitInterceptor();
 
     private String defaultUserAgent;
     private String archiveUserAgent;
 
     public enum ClientType {
-        API, DOWNLOAD
+        API, DOWNLOAD, IMAGE
     }
 
     public static HttpClientFactory getInstance() {
@@ -110,7 +117,10 @@ public class HttpClientFactory {
                 .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(DOWNLOAD_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(DOWNLOAD_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .callTimeout(0, TimeUnit.SECONDS);
+                .callTimeout(0, TimeUnit.SECONDS)
+                // Only GETs use this client, so replacing a stale pooled connection is safe.
+                .retryOnConnectionFailure(true)
+                .addInterceptor(mediaRateLimiter);
 
 //        try {
 //            SSLSocketFactory sslSocketFactory = (SSLSocketFactory) SSLSocketFactory.getDefault();
@@ -128,6 +138,16 @@ public class HttpClientFactory {
 
         apiClient = apiBuilder.build();
         downloadClient = downloadBuilder.build();
+
+        // Thumbnails share connections with downloads but have their own request slots and short
+        // timeouts, so neither a long video nor a stalled thumbnail holds up the rest.
+        final Dispatcher imageDispatcher = new Dispatcher();
+        imageDispatcher.setMaxRequestsPerHost(MAX_IMAGE_REQUESTS_PER_HOST);
+        imageClient = downloadClient.newBuilder()
+                .dispatcher(imageDispatcher)
+                .connectTimeout(IMAGE_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(IMAGE_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build();
     }
 
     private OkHttpClient.Builder commonBuilder(PersistentCookieJar jar) {
@@ -203,6 +223,11 @@ public class HttpClientFactory {
         return getClient(ClientType.DOWNLOAD);
     }
 
+    /** Used by Glide for thumbnails, flags and grid images. */
+    public synchronized OkHttpClient getImageClient() {
+        return getClient(ClientType.IMAGE);
+    }
+
     /** CAPTCHA cookies apply only to the exact posting host, with no automatic redirects. */
     public OkHttpClient getPostingClient(String userAgent, String webCookies, String referer) {
         OkHttpClient base = getClient();
@@ -242,15 +267,23 @@ public class HttpClientFactory {
     }
 
     public synchronized OkHttpClient getClient(ClientType type) {
-        if (apiClient == null || downloadClient == null) {
+        if (apiClient == null || downloadClient == null || imageClient == null) {
             init();
         }
-        return type == ClientType.DOWNLOAD ? downloadClient : apiClient;
+        switch (type) {
+            case DOWNLOAD:
+                return downloadClient;
+            case IMAGE:
+                return imageClient;
+            default:
+                return apiClient;
+        }
     }
 
     public synchronized void reset() {
         apiClient = null;
         downloadClient = null;
+        imageClient = null;
         cookiePersistor = null;
     }
 

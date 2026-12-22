@@ -98,6 +98,10 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         retryCount = 0
         loaded = false
         onViewBind()
+        if (downloadItem.id != item.id) {
+            // This page is being reused: stop hearing about the previous item's download.
+            viewModel.removeDownloadListener(downloadItem.id, this)
+        }
         if (item != GalleryItem.empty()) {
             postId = item.id
             downloadComplete = false

@@ -85,6 +85,7 @@ import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.emogoth.android.phone.mimi.viewmodel.ThreadViewModel;
 import com.emogoth.android.phone.mimi.widget.MimiRecyclerView;
 import com.emogoth.android.phone.mimi.widget.ThreadFastScroll;
+import com.emogoth.android.phone.mimi.widget.ThreadLayoutManager;
 import com.google.android.material.snackbar.Snackbar;
 ;
 import com.mimireader.chanlib.models.ArchivedChanThread;
@@ -120,6 +121,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
     public static final int REPLIES_DIALOG_CODE = 100;
 
+    private static final String STATE_TOP_POST_ID = "thread_top_post_id";
+    private static final String STATE_TOP_POST_OFFSET = "thread_top_post_offset";
+
     private String threadReplyFragmentTag;
 
     private MimiRecyclerView recyclerView;
@@ -147,6 +151,10 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private boolean createNewPostFragment = false;
     //    private boolean isWatched;
     private boolean rememberThreadScrollPosition;
+    // True until the thread has been put at its starting position. After that, only the user moves it.
+    private boolean startPositionPending = true;
+    private long savedTopPostId = -1;
+    private int savedTopPostOffset = 0;
     private int postFromExtras = 0;
     private MenuItem bookmarkMenuItem;
     private Toolbar toolbar;
@@ -273,11 +281,19 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             Log.d(LOG_TAG, "Entered onViewCreated() for thread " + threadId);
         }
 
-        layoutManager = new LinearLayoutManager(getActivity());
+        layoutManager = new ThreadLayoutManager(getActivity());
         recyclerView.setLayoutManager(layoutManager);
         recyclerView.addItemDecoration(new DividerItemDecoration(recyclerView.getContext(), LinearLayoutManager.VERTICAL));
 
         threadListAdapter = new ThreadListAdapter(currentThread, getChildFragmentManager());
+
+        if (currentThread.getPosts().size() > 1) {
+            // Only the view was recreated; it restores its own scroll position.
+            startPositionPending = false;
+        } else if (savedInstanceState != null) {
+            savedTopPostId = savedInstanceState.getLong(STATE_TOP_POST_ID, -1);
+            savedTopPostOffset = savedInstanceState.getInt(STATE_TOP_POST_OFFSET, 0);
+        }
 
         setupRepliesDialog();
         if (getActivity() instanceof ThumbnailClickListener) {
@@ -324,26 +340,23 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
                     if (threadId == chanThread.getThreadId()
                             && (chanThread.getPosts().size() > currentThread.getPosts().size() || !chanThread.getClass().equals(currentThread.getClass()))) {
-                        final int pos;
-                        if (!viewModel.getFirstFetchComplete()) {
-                            pos = viewModel.lastReadPos();
-//                            RefreshScheduler.getInstance().addThread(boardName, threadId, viewModel.bookmarked());
-                        } else {
-                            pos = 0;
-                        }
-
-                        viewModel.setFirstFetchComplete(true);
-
                         if (threadListAdapter != null) {
                             threadListAdapter.setUserPosts(viewModel.getUserPosts());
                         }
 
+                        final int topPosition = topVisiblePosition();
+                        final long topPostId = postIdAt(topPosition);
+                        final int topOffset = topVisibleOffset(topPosition);
+
                         currentThread = chanThread;
-                        showThread(chanThread, pos > 0 && rememberThreadScrollPosition);
+                        showThread(chanThread);
+                        keepTopPost(topPosition, topPostId, topOffset);
 
                     } else {
                         Log.w(LOG_TAG, "Database updated but the thread has no posts");
                     }
+
+                    goToStartPosition();
                 })
                 .onErrorResumeNext(throwable -> {
                     Log.e(LOG_TAG, "Error occurred while watching thread", throwable);
@@ -623,6 +636,13 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private void createRecyclerViewScrollListeners() {
         if (recyclerViewScrollListener == null) {
             recyclerViewScrollListener = new RecyclerView.OnScrollListener() {
+                @Override
+                public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                        startPositionPending = false;
+                    }
+                }
+
                 @Override
                 public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                     super.onScrolled(recyclerView, dx, dy);
@@ -937,6 +957,14 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             outState.putBundle(Extras.EXTRAS_POST_STATE, postState);
         }
 
+        final int topPosition = topVisiblePosition();
+        if (!startPositionPending && topPosition >= 0) {
+            savedTopPostId = postIdAt(topPosition);
+            savedTopPostOffset = topVisibleOffset(topPosition);
+        }
+        outState.putLong(STATE_TOP_POST_ID, savedTopPostId);
+        outState.putInt(STATE_TOP_POST_OFFSET, savedTopPostOffset);
+
         super.onSaveInstanceState(outState);
     }
 
@@ -1008,7 +1036,57 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         });
     }
 
-    private void showThread(final ChanThread thread, final boolean scrollToPosition) {
+    private int topVisiblePosition() {
+        return layoutManager == null ? RecyclerView.NO_POSITION : layoutManager.findFirstVisibleItemPosition();
+    }
+
+    private long postIdAt(int position) {
+        final List<ChanPost> posts = currentThread.getPosts();
+        return position >= 0 && position < posts.size() ? posts.get(position).getNo() : -1;
+    }
+
+    private int topVisibleOffset(int position) {
+        final View view = position < 0 ? null : layoutManager.findViewByPosition(position);
+        return view == null ? 0 : layoutManager.getDecoratedTop(view) - recyclerView.getPaddingTop();
+    }
+
+    /** New posts are added at the end, but a deleted one shifts the rest; stay on the same post. */
+    private void keepTopPost(int oldPosition, long postId, int offset) {
+        if (startPositionPending || postId < 0 || layoutManager == null) {
+            return;
+        }
+        final int position = MimiUtil.findPostPositionById(postId, currentThread.getPosts());
+        if (position >= 0 && position != oldPosition) {
+            layoutManager.scrollToPositionWithOffset(position, offset);
+        }
+    }
+
+    /**
+     * Moves a newly opened thread to where it was left. Runs once per opening: returning from the
+     * gallery or another app, or receiving new posts, must leave the thread where it is.
+     */
+    private void goToStartPosition() {
+        if (!startPositionPending || layoutManager == null || currentThread.getPosts().size() <= 1) {
+            return;
+        }
+
+        final int savedPosition = MimiUtil.findPostPositionById(savedTopPostId, currentThread.getPosts());
+        if (savedPosition >= 0) {
+            startPositionPending = false;
+            layoutManager.scrollToPositionWithOffset(savedPosition, savedTopPostOffset);
+            return;
+        }
+
+        if (viewModel.getHistoryLoaded()) {
+            startPositionPending = false;
+            final int lastReadPosition = viewModel.lastReadPos();
+            if (lastReadPosition > 0 && rememberThreadScrollPosition) {
+                recyclerView.post(() -> scrollListToPosition(recyclerView, lastReadPosition));
+            }
+        }
+    }
+
+    private void showThread(final ChanThread thread) {
         if (thread == null || thread.getPosts() == null || !isAdded()) {
             if (isAdded()) {
                 Log.d(LOG_TAG, "Thread object does not have posts; not showing thread");
@@ -1037,10 +1115,6 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             }
 
             threadListAdapter.setThread(thread);
-        }
-
-        if (scrollToPosition) {
-            recyclerView.post(() -> scrollListToPosition(recyclerView, viewModel.lastReadPos()));
         }
 
         if (postFromExtras > 1) {
@@ -1138,8 +1212,6 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     public void onStop() {
         super.onStop();
 
-        viewModel.setFirstFetchComplete(false);
-
         if (scrollReceiver != null) {
             scrollReceiver.destroy();
         }
@@ -1155,8 +1227,6 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         RxUtil.safeUnsubscribe(threadWatcherSubscription);
 
         threadWatcherSubscription = null;
-
-        viewModel.setFirstFetchComplete(false);
 
         if (!stickyAutoRefresh) {
             RefreshScheduler2.removeThread(boardName, threadId);
@@ -1185,7 +1255,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             if (getUserVisibleHint()) {
                 if (currentThread != null) {
                     final int index = MimiUtil.findPostPositionById(id, currentThread.getPosts());
-                    if (index >= 0 && recyclerView != null) {
+                    // Only follow the gallery to posts that are off screen. The post that was just
+                    // tapped is already visible, so opening it shouldn't move the thread.
+                    if (index >= 0 && recyclerView != null && !isPostVisible(index)) {
                         scrollListToPosition(recyclerView, index);
                     }
                 }
@@ -1263,10 +1335,17 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         }
     }
 
+    private boolean isPostVisible(int position) {
+        return layoutManager != null
+                && position >= layoutManager.findFirstVisibleItemPosition()
+                && position <= layoutManager.findLastVisibleItemPosition();
+    }
+
     private void scrollListToPosition(RecyclerView recyclerView, int position) {
         if (recyclerView == null) {
             return;
         }
+        startPositionPending = false;
 
         try {
             RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();

@@ -50,6 +50,43 @@ class GalleryDownloadQueueTest {
         assertEquals(listOf(7L, 6L), queue.takeAvailable(true, emptySet()).map { it.id })
     }
 
+    @Test
+    fun preloadsOnlyNearTheVisibleItem() {
+        val queue = GalleryDownloadQueue(items(200), 200, 100)
+
+        assertEquals((96L..104L).toList(), queue.takeAvailable(true, emptySet()).map { it.id }.sorted())
+        assertEquals(listOf(150L), queue.takeAvailable(true, setOf(150L)).map { it.id })
+    }
+
+    @Test
+    fun swipingFarAwayFreesTheSlotsUsedByOldPreloads() {
+        val queue = GalleryDownloadQueue(items(200), 2, 0)
+        assertEquals(listOf(0L, 1L), queue.takeAvailable(true, emptySet()).map { it.id })
+
+        assertEquals(listOf(0L, 1L), queue.prioritize(50).sorted())
+        assertEquals(listOf(50L, 51L), queue.takeAvailable(true, emptySet()).map { it.id })
+
+        queue.prioritize(0)
+        assertEquals(listOf(0L, 1L), queue.takeAvailable(true, emptySet()).map { it.id })
+    }
+
+    @Test
+    fun trimmingTheCacheKeepsTheMostRecentlyUsedFiles() {
+        val directory = java.nio.file.Files.createTempDirectory("mimi-cache-").toFile()
+        val now = System.currentTimeMillis()
+        for (age in 1..4) {
+            File(directory, "$age.webm").apply { writeBytes(ByteArray(100)); setLastModified(now - age * 1_000L) }
+        }
+        val stale = File(directory, "old.webm.1.part").apply { writeBytes(ByteArray(10)); setLastModified(now - 7_200_000L) }
+        val active = File(directory, "new.webm.2.part").apply { writeBytes(ByteArray(10)); setLastModified(now) }
+
+        trimGalleryCache(directory, 250L, now)
+
+        assertEquals(listOf("1.webm", "2.webm"), directory.list()!!.filter { it.endsWith(".webm") }.sorted())
+        assertTrue(!stale.exists() && active.exists())
+        directory.deleteRecursively()
+    }
+
     private fun items(count: Int): List<DownloadItem> {
         return (0 until count).map { index ->
             DownloadItem(
