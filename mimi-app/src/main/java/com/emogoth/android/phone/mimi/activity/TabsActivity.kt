@@ -316,7 +316,10 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             return
         }
         tabs_pager.setCurrentItem(pos, true)
-        if (adapter.consumeLastEvictedTab() != null) {
+        val evicted = adapter.consumeLastEvictedTab()
+        if (evicted != null) {
+            // Its thread is no longer open, so it shouldn't take a turn in the refresh rotation.
+            RefreshScheduler2.removeThread(evicted.bundle?.getString(Extras.EXTRAS_BOARD_NAME).orEmpty(), evicted.id)
             Snackbar.make(tabs_pager, R.string.tab_limit_reached, Snackbar.LENGTH_LONG).show()
         }
     }
@@ -361,8 +364,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
                 Log.d(LOG_TAG, "Closing tab at position $i")
                 val t = tabPagerAdapter?.getTab(i)
                 if (t != null) {
-                    val id = Integer.valueOf(t.subtitle)
-                    closeTab(id.toLong(), t.title.lowercase(Locale.getDefault()).replace("/", ""), true)
+                    closeTab(t.id, t.title.lowercase(Locale.getDefault()).replace("/", ""), true)
                 }
             }
         }

@@ -15,6 +15,7 @@ import org.reactivestreams.Subscription
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 
@@ -39,6 +40,12 @@ class DownloadManager(
     companion object {
         val TAG = DownloadManager::class.java.simpleName
         const val BUFFER_SIZE = 64 * 1024L
+
+        /** A stalled or dropped download is tried again this many times before showing an error. */
+        const val MAX_AUTO_RETRIES = 2
+
+        /** OkHttp needs about a second after a stall to notice that the connection itself is dead. */
+        private const val AUTO_RETRY_DELAY_MILLIS = 1_500L
     }
 
     private val stateLock = Any()
@@ -46,6 +53,12 @@ class DownloadManager(
     private val queue = GalleryDownloadQueue(downloadItems, concurrentDownloads, initialPosition)
     private val subscriberMap = ConcurrentHashMap<Long, Subscription>()
     private val callbackMap = ConcurrentHashMap<Long, DownloadListener>()
+    /** Files the server says no longer exist, so they are not asked for again. */
+    private val goneFiles = ConcurrentHashMap<Long, Throwable>()
+
+    // Both are guarded by stateLock.
+    private val autoRetries = HashMap<Long, Int>()
+    private val waitingToRetry = HashSet<Long>()
     @Volatile
     private var destroyed = false
 
@@ -85,6 +98,15 @@ class DownloadManager(
             if (item.file.exists() && item.file.length() == 0L) {
                 item.file.delete()
             }
+            val gone = goneFiles[item.id]
+            if (gone != null) {
+                AndroidSchedulers.mainThread().scheduleDirect {
+                    if (callbackMap[item.id] === listener) listener.onError(gone)
+                }
+                return item
+            }
+            autoRetries.remove(item.id)
+            waitingToRetry.remove(item.id)
             queue.ensurePending(item)
         }
 
@@ -104,6 +126,9 @@ class DownloadManager(
             if (destroyed) {
                 return
             }
+            goneFiles.remove(item.id)
+            autoRetries.remove(item.id)
+            waitingToRetry.remove(item.id)
             queue.requeue(item)
             subscriberMap.remove(item.id)
         }
@@ -116,12 +141,16 @@ class DownloadManager(
     }
 
     private fun drainQueue() {
+        val abandoned: List<Subscription>
         val nextItems = synchronized(stateLock) {
             if (destroyed) {
                 return
             }
-            queue.takeAvailable(preloadEnabled(), callbackMap.keys)
+            val preload = preloadEnabled()
+            abandoned = queue.makeRoomForVisible(preload, callbackMap.keys).mapNotNull { subscriberMap.remove(it) }
+            queue.takeAvailable(preload, callbackMap.keys)
         }
+        abandoned.forEach { it.cancel() }
         for (item in nextItems) {
             createSubscriber(item)
         }
@@ -177,7 +206,28 @@ class DownloadManager(
         }
     }
 
+    /** True when the download was cut short and will be started again shortly. */
+    private fun retryLater(item: DownloadItem, error: Throwable): Boolean {
+        val attempts = autoRetries[item.id] ?: 0
+        if (destroyed || !error.mayPass() || attempts >= MAX_AUTO_RETRIES) {
+            return false
+        }
+        autoRetries[item.id] = attempts + 1
+        waitingToRetry.add(item.id)
+        AndroidSchedulers.mainThread().scheduleDirect({
+            val start = synchronized(stateLock) {
+                // Skipped when something else has started it in the meantime.
+                val waiting = !destroyed && waitingToRetry.remove(item.id)
+                if (waiting) queue.ensurePending(item)
+                waiting
+            }
+            if (start) drainQueue()
+        }, AUTO_RETRY_DELAY_MILLIS, TimeUnit.MILLISECONDS)
+        return true
+    }
+
     private fun finishDownload(item: DownloadItem, subscription: Subscription?, error: Throwable?) {
+        var retrying = false
         val listener = synchronized(stateLock) {
             val currentSubscription = subscriberMap[item.id]
             if (subscription != null && currentSubscription !== subscription) {
@@ -185,6 +235,13 @@ class DownloadManager(
             }
             subscriberMap.remove(item.id)
             queue.finished(item.id)
+            if (error == null) {
+                autoRetries.remove(item.id)
+            } else if (error.isFileGone()) {
+                goneFiles[item.id] = error
+            } else {
+                retrying = retryLater(item, error)
+            }
             callbackMap[item.id]
         }
 
@@ -193,6 +250,9 @@ class DownloadManager(
                 Log.d(TAG, "Finished download for ${item.url}")
             }
             listener?.onComplete()
+        } else if (retrying) {
+            Log.w(TAG, "Download interrupted; trying again: ${item.url}", error)
+            listener?.onBytesReceived(0)
         } else {
             if (item.file.exists()) {
                 item.file.delete()
@@ -218,6 +278,7 @@ class DownloadManager(
         val subscriptions = synchronized(stateLock) {
             destroyed = true
             queue.clear()
+            waitingToRetry.clear()
             callbackMap.clear()
             val current = subscriberMap.values.toList()
             subscriberMap.clear()
@@ -262,7 +323,9 @@ internal class GalleryDownloadQueue(
 
     @Synchronized
     fun takeAvailable(preloadEnabled: Boolean, requestedIds: Set<Long>): List<DownloadItem> {
-        val availableSlots = (maxConcurrent - active.size).coerceAtLeast(0)
+        val extraSlot = if (active.size == maxConcurrent && maxConcurrent > 0
+                && visibleIsWaiting(preloadEnabled, requestedIds)) 1 else 0
+        val availableSlots = (maxConcurrent - active.size).coerceAtLeast(extraSlot)
         if (availableSlots == 0) {
             return emptyList()
         }
@@ -283,6 +346,27 @@ internal class GalleryDownloadQueue(
         pending.removeAll { selectedIds.contains(it.id) }
         active.addAll(selectedIds)
         return selected
+    }
+
+    /**
+     * The item on screen never waits for its neighbours. It may use one slot more than the limit
+     * and, if that is taken as well, the furthest neighbour gives its slot up and is queued again.
+     */
+    @Synchronized
+    fun makeRoomForVisible(preloadEnabled: Boolean, requestedIds: Set<Long>): List<Long> {
+        if (!visibleIsWaiting(preloadEnabled, requestedIds) || active.size <= maxConcurrent) {
+            return emptyList()
+        }
+        val abandoned = active.sortedByDescending { distance(it) }.take(active.size - maxConcurrent)
+        for (id in abandoned) {
+            itemsById[id]?.let { requeue(it) }
+        }
+        return abandoned
+    }
+
+    private fun visibleIsWaiting(preloadEnabled: Boolean, requestedIds: Set<Long>): Boolean {
+        val visible = pending.firstOrNull { distance(it.id) == 0 } ?: return false
+        return preloadEnabled || requestedIds.contains(visible.id)
     }
 
     @Synchronized
@@ -420,7 +504,7 @@ fun downloadToFile(
                             throw IOException("Incomplete download from $url: expected $contentLength bytes, received $totalBytes")
                         }
                         if (expectedSize > 0L && totalBytes != expectedSize) {
-                            throw IOException("Unexpected download size from $url: expected $expectedSize bytes, received $totalBytes")
+                            throw MediaSizeException("Unexpected download size from $url: expected $expectedSize bytes, received $totalBytes")
                         }
                         if (!partialFile.renameTo(file)) {
                             throw IOException("Could not finalize download to ${file.absolutePath}")
@@ -467,6 +551,19 @@ private const val STALE_PARTIAL_MILLIS = 60 * 60 * 1000L
 
 class MediaDownloadHttpException(val statusCode: Int, url: String) :
         IOException("HTTP $statusCode while downloading $url")
+
+/** The whole file arrived but isn't the one the thread describes, so fetching it again won't help. */
+class MediaSizeException(message: String) : IOException(message)
+
+/** True for dropped connections and server hiccups, which are worth another try. */
+internal fun Throwable.mayPass(): Boolean = when (this) {
+    is MediaDownloadHttpException -> statusCode == 408 || statusCode >= 500
+    is MediaSizeException -> false
+    else -> this is IOException
+}
+
+/** True when the file was deleted from the server, so trying again won't help. */
+fun Throwable.isFileGone(): Boolean = this is MediaDownloadHttpException && (statusCode == 404 || statusCode == 410)
 
 data class DownloadItem(
     val id: Long,

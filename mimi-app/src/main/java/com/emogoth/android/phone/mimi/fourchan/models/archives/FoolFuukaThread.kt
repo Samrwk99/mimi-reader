@@ -51,17 +51,20 @@ class FoolFuukaThreadConverter(val thread: Map<String, FoolFuukaPosts>) : Archiv
             post.width = foolFuukaPost.media.media_w.toInt()
             post.height = foolFuukaPost.media.media_h.toInt()
             post.fsize = foolFuukaPost.media.media_size.toInt()
-            post.filename = foolFuukaPost.media.media_filename
 
-            val lastDotPos = foolFuukaPost.media.media_filename.lastIndexOf('.')
+            // media_orig is 4chan's own unique name. media_filename is what the poster called the
+            // file, which can be the same for many posts.
+            val remoteName = foolFuukaPost.media.media_orig ?: foolFuukaPost.media.media_filename
+            post.filename = foolFuukaPost.media.media_filename.substringBeforeLast('.')
+            val lastDotPos = remoteName.lastIndexOf('.')
 
             val tim: String
             val ext: String
             if (lastDotPos > 0) {
-                tim = foolFuukaPost.media.media_filename.substring(0, lastDotPos - 1)
-                ext = foolFuukaPost.media.media_filename.substring(lastDotPos)
+                tim = remoteName.substring(0, lastDotPos)
+                ext = remoteName.substring(lastDotPos)
             } else {
-                tim = foolFuukaPost.media.media_filename
+                tim = remoteName
                 ext = ".???"
             }
 
@@ -84,8 +87,12 @@ class FoolFuukaThreadConverter(val thread: Map<String, FoolFuukaPosts>) : Archiv
         var quoteLinkStart = updatedComment.indexOf(quoteLink)
         while (quoteLinkStart >= 0) {
             val quoteLinkEnd = updatedComment.indexOf('>', quoteLinkStart)
+            if (quoteLinkEnd < 0) {
+                break
+            }
             updatedComment = updatedComment.removeRange(quoteLinkStart + quoteLink.length, quoteLinkEnd)
-            cursor = quoteLinkEnd
+            // The text is shorter now; continuing from the old end would skip the next link.
+            cursor = quoteLinkStart + quoteLink.length
             quoteLinkStart = updatedComment.indexOf(quoteLink, cursor)
         }
 
@@ -113,7 +120,7 @@ data class Media(
         val media_hash: String,
         val media_id: String,
         val media_link: String?,
-        val media_orig: String,
+        val media_orig: String?,
         val media_size: String,
         val media_status: String,
         val media_w: String,

@@ -17,6 +17,8 @@ public class FilterListAdapter extends RecyclerView.Adapter<FilterListAdapter.Fi
 
     private List<Filter> filters;
 
+    private Runnable editedListener;
+
     public FilterListAdapter(List<Filter> filters) {
         this.filters = filters;
     }
@@ -38,9 +40,23 @@ public class FilterListAdapter extends RecyclerView.Adapter<FilterListAdapter.Fi
             @Override
             public void onClick(View view) {
                 FilterDialog dialog = new FilterDialog(view.getContext(), filter.getBoardName(), filter.getName(), null);
+                dialog.setOnDismissListener(d -> {
+                    if (editedListener != null) {
+                        editedListener.run();
+                    }
+                });
                 dialog.show();
             }
         });
+    }
+
+    public Filter getFilter(int index) {
+        return index >= 0 && index < filters.size() ? filters.get(index) : null;
+    }
+
+    /** Called after a filter was opened, because it may have been changed. */
+    public void setEditedListener(Runnable listener) {
+        editedListener = listener;
     }
 
     @Override
@@ -58,9 +74,12 @@ public class FilterListAdapter extends RecyclerView.Adapter<FilterListAdapter.Fi
         notifyDataSetChanged();
     }
 
-    public void removeFilter(int index) {
-        this.filters.remove(index);
-        notifyItemRemoved(index);
+    public void removeFilter(Filter filter) {
+        final int index = filters.indexOf(filter);
+        if (index >= 0) {
+            filters.remove(index);
+            notifyItemRemoved(index);
+        }
     }
 
     public static class FilterViewHolder extends RecyclerView.ViewHolder {

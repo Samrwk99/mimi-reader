@@ -71,6 +71,28 @@ class GalleryDownloadQueueTest {
     }
 
     @Test
+    fun theVisibleItemNeverWaitsForItsNeighbours() {
+        val queue = GalleryDownloadQueue(items(10), 2, 1)
+        assertEquals(listOf(1L, 2L), queue.takeAvailable(true, emptySet()).map { it.id })
+
+        // Both slots are busy with neighbours, so the visible item gets an extra one.
+        queue.prioritize(3)
+        assertTrue(queue.makeRoomForVisible(true, emptySet()).isEmpty())
+        assertEquals(listOf(3L), queue.takeAvailable(true, emptySet()).map { it.id })
+        assertTrue(queue.takeAvailable(true, emptySet()).isEmpty())
+
+        // The extra one is taken too, so the furthest neighbour is put back in the queue.
+        queue.prioritize(4)
+        assertEquals(listOf(1L), queue.makeRoomForVisible(true, emptySet()))
+        assertEquals(listOf(4L), queue.takeAvailable(true, emptySet()).map { it.id })
+        assertTrue(queue.isActive(2L) && queue.isActive(3L) && queue.isActive(4L) && !queue.isActive(1L))
+
+        // With preloading off, nothing makes room for an item that no page has asked for.
+        queue.prioritize(5)
+        assertTrue(queue.makeRoomForVisible(false, emptySet()).isEmpty())
+    }
+
+    @Test
     fun trimmingTheCacheKeepsTheMostRecentlyUsedFiles() {
         val directory = java.nio.file.Files.createTempDirectory("mimi-cache-").toFile()
         val now = System.currentTimeMillis()

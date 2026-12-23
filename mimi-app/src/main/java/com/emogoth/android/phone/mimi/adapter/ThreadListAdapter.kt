@@ -61,6 +61,10 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     private val fragmentManager: FragmentManager
     private val items: MutableList<ChanPost> = ArrayList()
     private val userPosts: MutableList<Long> = ArrayList()
+
+    /** A copy of the posts for searching, which runs on another thread while [items] may change. */
+    @Volatile
+    private var searchablePosts: List<ChanPost> = emptyList()
     private var boardName: String
     private var threadId: Long
     private var thumbnailClickListener: ThumbnailClickListener? = null
@@ -111,7 +115,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             if (foundPosts.size == 0) {
                 return FIND_NO_RESULTS
             }
-            foundPos = if (foundPos == 0) foundPosts.size - 1 else foundPos - 1
+            foundPos = if (foundPos <= 0) foundPosts.size - 1 else foundPos - 1
             return getListPositionFromResultPosition(foundPos)
         }
 
@@ -158,6 +162,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     private fun reset(posts: List<ChanPost>) {
         items.clear()
         items.addAll(posts)
+        searchablePosts = ArrayList(posts)
     }
 
     fun setThread(thread: ChanThread) {
@@ -669,62 +674,13 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             } else {
                 val constraint = searchStr.toString().lowercase(Locale.getDefault())
                 val resultMap = LinkedHashMap<Long, TextSearchResult>()
-                for (chanPost in items) {
+                for (chanPost in searchablePosts) {
                     val result = TextSearchResult()
                     result.searchStr = constraint
                     result.postId = chanPost.no
-                    var textLocation: TextLocation
-                    var start = 0
-                    var end = 0
-                    while (start > -1) {
-                        if (chanPost.name != null && chanPost.name?.lowercase(Locale.getDefault())?.substring(end)?.contains(constraint) == true) {
-                            start = chanPost.name?.lowercase(Locale.getDefault())?.indexOf(result.searchStr, end) ?: -1
-                            textLocation = TextLocation.LOCATION_NAME
-                            end = start + constraint.length
-                            var data = result.textLocation[textLocation]
-                            if (data == null) {
-                                data = ArrayList()
-                            }
-                            data.add(Pair(start, end))
-                            result.textLocation[textLocation] = data
-                        } else {
-                            start = -1
-                        }
-                    }
-                    start = 0
-                    end = 0
-                    while (start > -1) {
-                        if (chanPost.subject != null && chanPost.subject.toString().lowercase(Locale.getDefault()).substring(end).contains(constraint)) {
-                            start = chanPost.subject.toString().lowercase(Locale.getDefault()).indexOf(result.searchStr, end)
-                            textLocation = TextLocation.LOCATION_SUBJECT
-                            end = start + constraint.length
-                            var data = result.textLocation[textLocation]
-                            if (data == null) {
-                                data = ArrayList()
-                            }
-                            data.add(Pair(start, end))
-                            result.textLocation[textLocation] = data
-                        } else {
-                            start = -1
-                        }
-                    }
-                    start = 0
-                    end = 0
-                    while (start > -1) {
-                        if (chanPost.comment != null && chanPost.comment.toString().lowercase(Locale.getDefault()).substring(end).contains(constraint)) {
-                            start = chanPost.comment.toString().lowercase(Locale.getDefault()).indexOf(result.searchStr, end)
-                            textLocation = TextLocation.LOCATION_COMMENT
-                            end = start + constraint.length
-                            var data = result.textLocation[textLocation]
-                            if (data == null) {
-                                data = ArrayList()
-                            }
-                            data.add(Pair(start, end))
-                            result.textLocation[textLocation] = data
-                        } else {
-                            start = -1
-                        }
-                    }
+                    result.add(TextLocation.LOCATION_NAME, chanPost.name, constraint)
+                    result.add(TextLocation.LOCATION_SUBJECT, chanPost.subject, constraint)
+                    result.add(TextLocation.LOCATION_COMMENT, chanPost.comment, constraint)
                     if (result.textLocation.isNotEmpty()) {
                         resultMap[chanPost.no] = result
                     }
@@ -781,6 +737,14 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         var searchStr = ""
         var postId = -1L
         var textLocation: MutableMap<TextLocation, MutableList<Pair<Int, Int>>> = EnumMap(TextLocation::class.java)
+
+        fun add(location: TextLocation, text: CharSequence?, constraint: String) {
+            val matches = findMatches(text, constraint)
+            if (matches.isNotEmpty()) {
+                textLocation[location] = matches.mapTo(ArrayList()) { Pair(it.first, it.last + 1) }
+            }
+        }
+
         override fun equals(o: Any?): Boolean {
             if (this === o) return true
             if (o == null || javaClass != o.javaClass) return false
@@ -857,6 +821,22 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         const val VIEW_NORMAL_LIST_ITEM = 12
         private const val FIND_NO_RESULTS = -2
 
+        /** Every place [constraint] appears in [text], ignoring case. */
+        internal fun findMatches(text: CharSequence?, constraint: String): List<IntRange> {
+            if (text == null || constraint.isEmpty()) {
+                return emptyList()
+            }
+            // Searching the original text keeps the positions right: some letters change length
+            // when they are converted to lower case.
+            val matches = ArrayList<IntRange>()
+            var start = text.indexOf(constraint, 0, ignoreCase = true)
+            while (start >= 0) {
+                matches.add(start until start + constraint.length)
+                start = text.indexOf(constraint, start + constraint.length, ignoreCase = true)
+            }
+            return matches
+        }
+
         /**
          * The rows of [old] that look different in [new], or null when the lists don't line up
          * (for example after a post was deleted) and everything has to be redrawn.
@@ -884,7 +864,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     }
 
     init {
-        items.addAll(thread.posts)
+        reset(thread.posts)
         boardName = thread.boardName
         threadId = thread.threadId
         val context = instance.applicationContext

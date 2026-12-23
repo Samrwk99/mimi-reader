@@ -536,6 +536,7 @@
     <string name="failed_to_save_filter">Failed to save filter</string>
     <string name="edit_filters">Edit Filters</string>
     <string name="error_loading_boards">Error loading boards</string>
+    <string name="board_not_found">There is no board called /%s/</string>
     <string name="error_loading_tab">This tab could not be updated.</string>
     <string name="retry">Retry</string>
     <string name="cached_content_warning">Could not refresh. Showing saved content.</string>
@@ -648,7 +649,8 @@
     <string name="gallery_preload_wifi_only">On WiFi Only</string>
     <string name="gallery_preload_enabled">Enabled</string>
     <string name="gallery_preload_disabled">Disabled</string>
-    <string name="could_not_load_gif">Could not load GIF</string>
+    <string name="gallery_file_gone">This file is no longer available.</string>
+    <string name="gallery_file_not_loaded">Couldn\'t load this file.</string>
     <string name="could_not_load_flash">Could not load Flash content</string>
     <string name="flash_file_unavailable">This Flash file is no longer available on the server (404).</string>
     <string name="flash_update_webview">Update Android System WebView to play Flash content, then reopen the gallery.</string>

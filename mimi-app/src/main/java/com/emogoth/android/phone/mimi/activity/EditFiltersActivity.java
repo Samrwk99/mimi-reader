@@ -46,7 +46,7 @@ public class EditFiltersActivity extends MimiActivity {
     private BoardDropDownAdapter boardsAdapter;
 
     private String boardName;
-
+    private String shownBoard;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,9 +81,15 @@ public class EditFiltersActivity extends MimiActivity {
             public void onSwiped(RecyclerView.ViewHolder viewHolder, int direction) {
                 if (viewHolder instanceof FilterListAdapter.FilterViewHolder) {
                     final FilterListAdapter.FilterViewHolder vh = (FilterListAdapter.FilterViewHolder) viewHolder;
-                    final Disposable dis = FilterTableConnection.removeFilter(boardName, vh.name.getText().toString())
+                    final Filter filter = filterListAdapter.getFilter(vh.getAdapterPosition());
+                    if (filter == null) {
+                        return;
+                    }
+                    // The list can show filters of a different board than the one it was opened for.
+                    final Disposable dis = FilterTableConnection.removeFilter(filter.getBoardName(), filter.getName())
                             .compose(DatabaseUtils.applySingleSchedulers())
-                            .subscribe(success -> filterListAdapter.removeFilter(vh.getAdapterPosition()));
+                            .subscribe(success -> filterListAdapter.removeFilter(filter),
+                                    throwable -> Log.e(LOG_TAG, "Error removing filter", throwable));
                 }
             }
         };
@@ -156,6 +162,7 @@ public class EditFiltersActivity extends MimiActivity {
     }
 
     protected void loadFilters(String boardName) {
+        shownBoard = boardName;
         final Single<List<Filter>> loadFiltersObservable;
         if (TextUtils.isEmpty(boardName)) {
             loadFiltersObservable = FilterTableConnection.fetchFilter();
@@ -169,6 +176,7 @@ public class EditFiltersActivity extends MimiActivity {
                 filters -> {
                     if (filterListAdapter == null) {
                         filterListAdapter = new FilterListAdapter(filters);
+                        filterListAdapter.setEditedListener(() -> loadFilters(shownBoard));
                         filterList.setAdapter(filterListAdapter);
                     } else {
                         filterListAdapter.setFilters(filters);

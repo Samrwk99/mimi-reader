@@ -94,10 +94,6 @@ class RepliesListAdapter(val replies: List<ChanPost>, private val links: List<Ou
     }
 
     override fun onBindViewHolder(holder: RepliesViewHolder, position: Int) {
-        if (replies.isEmpty()) {
-            return
-        }
-
         if (holder is ChanPostViewHolder) {
             val postItem = replies[position]
             val time = timeMap[position]

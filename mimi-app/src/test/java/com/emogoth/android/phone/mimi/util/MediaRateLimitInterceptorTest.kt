@@ -47,10 +47,25 @@ class MediaRateLimitInterceptorTest {
         val limiter = MediaRateLimitInterceptor()
         limiter.pauseHost("i.4cdn.org", 10_000L, 2_000L)
 
-        assertEquals(0L, limiter.reserveDelayMillis("t.4cdn.org", 10_000L))
-        assertEquals(2_000L, limiter.reserveDelayMillis("i.4cdn.org", 10_000L))
-        assertEquals(2_100L, limiter.reserveDelayMillis("i.4cdn.org", 10_000L))
-        assertEquals(0L, limiter.reserveDelayMillis("i.4cdn.org", 13_000L))
+        assertEquals(0L, limiter.delayMillis("t.4cdn.org", false, 10_000L))
+        assertEquals(2_000L, limiter.delayMillis("i.4cdn.org", false, 10_000L))
+        assertEquals(0L, limiter.delayMillis("i.4cdn.org", false, 12_000L))
+        assertEquals(100L, limiter.delayMillis("i.4cdn.org", false, 12_000L))
+        assertEquals(0L, limiter.delayMillis("i.4cdn.org", false, 12_100L))
+        // Back to normal once the host has had time to recover.
+        assertEquals(0L, limiter.delayMillis("i.4cdn.org", false, 15_000L))
+        assertEquals(0L, limiter.delayMillis("i.4cdn.org", false, 15_000L))
+    }
+
+    @Test
+    fun scrollingPastThumbnailsDoesNotMakeAnOpenedFileWaitLonger() {
+        val limiter = MediaRateLimitInterceptor()
+        limiter.pauseHost("i.4cdn.org", 10_000L, 1_000L)
+        repeat(300) { limiter.delayMillis("i.4cdn.org", true, 10_010L) }
+
+        assertEquals(990L, limiter.delayMillis("i.4cdn.org", false, 10_010L))
+        assertEquals(0L, limiter.delayMillis("i.4cdn.org", true, 11_000L))
+        assertEquals(0L, limiter.delayMillis("i.4cdn.org", false, 11_000L))
     }
 
     @Test

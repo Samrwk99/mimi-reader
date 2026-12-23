@@ -28,6 +28,8 @@ import com.mimireader.chanlib.models.ChanBoard;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 import io.reactivex.disposables.Disposable;
 
@@ -215,7 +217,7 @@ public class FilterView extends LinearLayout implements View.OnClickListener {
 
             final String regex = filterText;
 
-            if (!TextUtils.isEmpty(filterName) && !TextUtils.isEmpty(filterText) && !TextUtils.isEmpty(boardName)) {
+            if (!TextUtils.isEmpty(filterName) && !TextUtils.isEmpty(filterText) && !TextUtils.isEmpty(boardName) && isValidRegex(regex)) {
                 fetchFiltersSubscription = FilterTableConnection.fetchFilter(boardName, filterName)
                         .compose(DatabaseUtils.applySingleSchedulers())
                         .subscribe(filter -> {
@@ -236,8 +238,23 @@ public class FilterView extends LinearLayout implements View.OnClickListener {
                                 saveFilter(filter);
                             }
                         });
+                return;
             }
         }
+        showSaveFailed();
+    }
+
+    private static boolean isValidRegex(String regex) {
+        try {
+            Pattern.compile(regex);
+            return true;
+        } catch (PatternSyntaxException e) {
+            return false;
+        }
+    }
+
+    private void showSaveFailed() {
+        Toast.makeText(getContext(), R.string.failed_to_save_filter, Toast.LENGTH_LONG).show();
     }
 
     private void showOverwriteDialog(Filter filter) {
@@ -256,12 +273,12 @@ public class FilterView extends LinearLayout implements View.OnClickListener {
         addFilterSubscription = FilterTableConnection.addFilter(filter)
                 .onErrorReturn(throwable -> {
                     Log.e(LOG_TAG, "Error adding/updating filter for board: " + filter.getBoardName(), throwable);
-                    return null;
+                    return false;
                 })
                 .compose(DatabaseUtils.applySingleSchedulers())
                 .subscribe(success -> {
                     if (success == null || !success) {
-                        Toast.makeText(getContext(), R.string.failed_to_save_filter, Toast.LENGTH_LONG).show();
+                        showSaveFailed();
                         Log.e(LOG_TAG, "Failed to save filter");
                     } else if (buttonClickListener != null) {
                         buttonClickListener.onSaveClicked(saveButton);

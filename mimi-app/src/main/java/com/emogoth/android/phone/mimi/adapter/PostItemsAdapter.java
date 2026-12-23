@@ -570,7 +570,10 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                     return postList.get(oldItemPosition).equals(posts.get(newItemPosition));
                 }
             }, false);
-            postList.remove(pos);
+            final ChanPost removed = postList.remove(pos);
+            if (postFilter != null) {
+                postFilter.remove(removed);
+            }
             result.dispatchUpdatesTo(this);
         }
     }
@@ -689,6 +692,11 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         postCount = posts.size();
         setup();
         result.dispatchUpdatesTo(this);
+    }
+
+    /** Call before showing a newly loaded board, so searching it doesn't bring back the old one. */
+    public void resetFilter() {
+        postFilter = null;
     }
 
     public List<ChanPost> getPosts() {
@@ -859,13 +867,20 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
     }
 
     private class PostFilter extends Filter {
-        private List<ChanPost> posts;
+        private volatile List<ChanPost> posts;
 
         PostFilter(List<ChanPost> posts) {
             if (posts == null) {
                 throw new NullPointerException("Cannot pass null post list into constructor");
             }
             this.posts = new ArrayList<>(posts);
+        }
+
+        void remove(ChanPost post) {
+            // A new list, because a search may be reading the current one.
+            final List<ChanPost> remaining = new ArrayList<>(posts);
+            remaining.remove(post);
+            posts = remaining;
         }
 
         @Override

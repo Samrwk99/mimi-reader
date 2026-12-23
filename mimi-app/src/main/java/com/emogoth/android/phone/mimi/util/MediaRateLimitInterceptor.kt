@@ -22,19 +22,29 @@ class MediaRateLimitInterceptor : Interceptor {
 
         /** Requests held back by a pause resume this far apart, not in one new burst. */
         const val RESUME_SPACING_MILLIS = 100L
+
+        /** How long after a pause requests are still spaced out. */
+        const val RECOVERY_MILLIS = 2_000L
         private const val CANCEL_CHECK_MILLIS = 100L
         private const val HTTP_TOO_MANY_REQUESTS = 429
         private const val HTTP_UNAVAILABLE = 503
     }
 
-    private val blockedUntil = HashMap<String, Long>()
+    private class Pause(val until: Long) {
+        // Thumbnails take turns separately, so a thread full of them can't hold up an opened file.
+        var nextThumbnail = until
+        var nextFile = until
+    }
+
+    private val pauses = HashMap<String, Pause>()
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val host = request.url.host
+        val thumbnail = request.url.encodedPath.endsWith("s.jpg")
         var attempt = 0
         while (true) {
-            waitFor(reserveDelayMillis(host, nowMillis()), chain.call())
+            waitForTurn(host, thumbnail, chain.call())
 
             val response = chain.proceed(request)
             if (response.code != HTTP_TOO_MANY_REQUESTS && response.code != HTTP_UNAVAILABLE) {
@@ -50,21 +60,36 @@ class MediaRateLimitInterceptor : Interceptor {
         }
     }
 
-    /** How long a request must wait now. While a host is paused, each caller gets a later slot. */
+    /**
+     * Returns 0 when the request may go now, or how long to wait before asking again. Waiting
+     * reserves nothing, so thumbnails that were scrolled past don't make the pause any longer.
+     */
     @Synchronized
-    internal fun reserveDelayMillis(host: String, nowMillis: Long): Long {
-        val until = blockedUntil[host] ?: return 0L
-        if (nowMillis >= until) {
-            blockedUntil.remove(host)
+    internal fun delayMillis(host: String, thumbnail: Boolean, nowMillis: Long): Long {
+        val pause = pauses[host] ?: return 0L
+        if (nowMillis >= pause.until + RECOVERY_MILLIS) {
+            pauses.remove(host)
             return 0L
         }
-        blockedUntil[host] = until + RESUME_SPACING_MILLIS
-        return until - nowMillis
+        val turn = if (thumbnail) pause.nextThumbnail else pause.nextFile
+        if (nowMillis < turn) {
+            return turn - nowMillis
+        }
+        if (thumbnail) {
+            pause.nextThumbnail = nowMillis + RESUME_SPACING_MILLIS
+        } else {
+            pause.nextFile = nowMillis + RESUME_SPACING_MILLIS
+        }
+        return 0L
     }
 
     @Synchronized
     internal fun pauseHost(host: String, nowMillis: Long, delayMillis: Long) {
-        blockedUntil[host] = maxOf(blockedUntil[host] ?: 0L, nowMillis + delayMillis)
+        val until = nowMillis + delayMillis
+        val current = pauses[host]
+        if (current == null || until > current.until) {
+            pauses[host] = Pause(until)
+        }
     }
 
     internal fun backoffMillis(attempt: Int, retryAfterSeconds: String?): Long {
@@ -77,21 +102,22 @@ class MediaRateLimitInterceptor : Interceptor {
 
     private fun nowMillis(): Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
 
-    private fun waitFor(delayMillis: Long, call: Call) {
-        var remaining = delayMillis
-        while (remaining > 0L) {
+    private fun waitForTurn(host: String, thumbnail: Boolean, call: Call) {
+        while (true) {
             // Give the slot up quickly when the image was scrolled away or the gallery closed.
             if (call.isCanceled()) {
                 throw IOException("Canceled")
             }
-            val step = minOf(remaining, CANCEL_CHECK_MILLIS)
+            val remaining = delayMillis(host, thumbnail, nowMillis())
+            if (remaining <= 0L) {
+                return
+            }
             try {
-                Thread.sleep(step)
+                Thread.sleep(minOf(remaining, CANCEL_CHECK_MILLIS))
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException("Interrupted while waiting for a busy media host")
             }
-            remaining -= step
         }
     }
 }

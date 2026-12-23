@@ -109,6 +109,8 @@ class VideoControls @JvmOverloads constructor(context: Context, attrs: Attribute
                 return
             }
 
+            // The page may still be reading the previous video.
+            videoInfo?.dispose()
             videoInfo = MediaUtil.videoInfo(value)
                     .onErrorReturn {
                         Log.e(LOG_TAG, "Error fetching media info for $value: exists:${file.exists()}", it)
@@ -118,9 +120,12 @@ class VideoControls @JvmOverloads constructor(context: Context, attrs: Attribute
                     .observeOn(AndroidSchedulers.mainThread())
                     .subscribe { info ->
                         duration = info.duration
-                        if (duration > 0) {
-                            setup(info.hasAudio)
+                        webm_play_button.setOnClickListener {
+                            paused = !paused
+                            playListener?.invoke(paused)
                         }
+                        // Some files don't state their length but still have sound.
+                        setup(info.hasAudio)
                     }
         }
     private var hasAudio = false
@@ -227,10 +232,6 @@ class VideoControls @JvmOverloads constructor(context: Context, attrs: Attribute
 
     private fun setup(hasAudio: Boolean) {
         this.hasAudio = hasAudio
-        webm_play_button.setOnClickListener {
-            paused = !paused
-            playListener?.invoke(paused)
-        }
         if (hasAudio) {
             val m = !audioLocked
             setMuted(m, false)

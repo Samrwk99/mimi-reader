@@ -120,7 +120,7 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
             else -> items.indexOfFirst { it.id == postId }.coerceAtLeast(0)
         }
         downloadManager = DownloadManager(
-                HttpClientFactory.getInstance().downloadClient,
+                HttpClientFactory.getInstance().galleryClient,
                 downloadItems,
                 2,
                 MimiApplication.instance.applicationContext,

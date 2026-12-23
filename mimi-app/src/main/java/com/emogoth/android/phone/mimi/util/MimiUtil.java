@@ -389,14 +389,7 @@ public class MimiUtil {
     }
 
     public static Single<Boolean> pruneHistory(final int days) {
-        return HistoryTableConnection.getHistoryToPrune(days)
-                .toFlowable()
-                .flatMapIterable((Function<List<History>, Iterable<History>>) histories -> histories)
-                .flatMap((Function<History, Flowable<History>>) Flowable::just)
-                .doOnNext(history -> PostTableConnection.removeThread(history.getThreadId()))
-                .doOnNext(history -> ArchivedPostTableConnection.removeThread(history.getBoardName(), history.getThreadId()))
-                .toList()
-                .flatMap((Function<List<History>, Single<Boolean>>) booleans -> HistoryTableConnection.pruneHistory(days));
+        return HistoryTableConnection.pruneHistory(days);
     }
 
     public static Single<Boolean> removeStalePosts() {
@@ -426,7 +419,8 @@ public class MimiUtil {
                         return Single.just(true);
                     }
 
-                    return PostTableConnection.removeThreads(ids);
+                    return PostTableConnection.removeThreads(ids)
+                            .flatMap(removed -> ArchivedPostTableConnection.removeThreads(ids));
                 }).onErrorReturn(throwable -> {
                     Log.e(LOG_TAG, "Error removing stale posts", throwable);
                     return false;
@@ -564,16 +558,17 @@ public class MimiUtil {
 
     public void logout() {
         CookiePersistor cookieStore = HttpClientFactory.getInstance().getCookieStore();
-        Cookie loginCookie = null;
+        final List<Cookie> passCookies = new ArrayList<>();
         for (final Cookie cookie : cookieStore.loadAll()) {
-            if ("pass_enabled".equals(cookie.name()) && "1".equals(cookie.value())) {
-                loginCookie = cookie;
-                break;
+            if (cookie.name().startsWith("pass_")) {
+                passCookies.add(cookie);
             }
         }
 
-        if (loginCookie != null) {
-            HttpClientFactory.getInstance().getCookieStore().removeAll(Collections.singletonList(loginCookie));
+        if (!passCookies.isEmpty()) {
+            cookieStore.removeAll(passCookies);
+            // The current client still remembers the pass and would go on using it.
+            HttpClientFactory.getInstance().reset();
         }
     }
 

@@ -392,7 +392,11 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                                 }
 
                                 postList.addAll(posts);
+                                postItemsAdapter.resetFilter();
                                 postItemsAdapter.setPosts(postList, boardName, boardTitle);
+                                if (searchView != null && !TextUtils.isEmpty(searchView.getQuery())) {
+                                    postItemsAdapter.getFilter().filter(searchView.getQuery());
+                                }
 
                                 if (refreshing && !keepPosition) {
                                     scrollListToTop(listView);
@@ -518,23 +522,11 @@ public class PostItemsListFragment extends MimiFragmentBase implements
 
     private void fetchFromDb(final Parcelable listState) {
         RxUtil.safeUnsubscribe(catalogSubscription);
-        catalogSubscription = CatalogTableConnection.fetchPosts(boardName)
-                .map(CatalogTableConnection.convertDbPostsToChanPosts())
-                .flatMap((Function<List<ChanPost>, Single<ChanCatalog>>) posts -> {
-                    ChanCatalog catalog = new ChanCatalog();
-                    catalog.setBoardName(boardName);
-                    catalog.setPosts(posts == null ? new ArrayList<>() : posts);
-
-                    final FragmentManager fm = getChildFragmentManager();
-                    postFragment = (PostFragment) fm.findFragmentByTag(POST_FRAGMENT_TAG);
-                    if (postFragment != null) {
-                        postFragment.setPostListener(createPostCompleteListener());
-                    }
-
-                    return Single.just(catalog);
-                })
-                .flatMap(sortPosts())
-                .map(chanCatalog -> processCatalog(chanCatalog))
+        postFragment = (PostFragment) getChildFragmentManager().findFragmentByTag(POST_FRAGMENT_TAG);
+        if (postFragment != null) {
+            postFragment.setPostListener(createPostCompleteListener());
+        }
+        catalogSubscription = savedCatalog()
                 .compose(DatabaseUtils.applySingleSchedulers())
                 .subscribe(chanCatalog -> {
                     if (chanCatalog.getPosts().size() > 0) {
@@ -548,10 +540,9 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                 });
     }
 
-    /** Shows the last saved version of the board, if there is one, until the new one arrives. */
-    private void showSavedCopy() {
-        RxUtil.safeUnsubscribe(savedCopySubscription);
-        savedCopySubscription = Single.zip(
+    /** The last saved version of the board, without hidden and filtered threads. */
+    private Single<ChanCatalog> savedCatalog() {
+        return Single.zip(
                 CatalogTableConnection.fetchPosts(boardName)
                         .map(CatalogTableConnection.convertDbPostsToChanPosts())
                         .map(posts -> {
@@ -564,7 +555,13 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                 FilterTableConnection.fetchFiltersByBoard(boardName),
                 hideThreads())
                 .map(this::processCatalog)
-                .flatMap(sortPosts())
+                .flatMap(sortPosts());
+    }
+
+    /** Shows the last saved version of the board, if there is one, until the new one arrives. */
+    private void showSavedCopy() {
+        RxUtil.safeUnsubscribe(savedCopySubscription);
+        savedCopySubscription = savedCatalog()
                 .compose(DatabaseUtils.applySingleSchedulers())
                 .subscribe(catalog -> {
                     if (postList.isEmpty() && !catalog.getPosts().isEmpty()) {
@@ -921,7 +918,8 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                     FilterDialog dialog = new FilterDialog(getContext(), boardName, null, new FilterView.ButtonClickListener() {
                         @Override
                         public void onSaveClicked(View v) {
-                            Log.d(LOG_TAG, "OK clicked");
+                            // Apply the new filter to the board straight away.
+                            refreshBoard(true);
                         }
 
                         @Override

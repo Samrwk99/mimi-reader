@@ -247,6 +247,11 @@ class GalleryPager @JvmOverloads constructor(
                 scheduleImageAutoplay(position)
             }
             GalleryPageEvent.PLAYBACK_COMPLETED -> advanceFrom(position)
+            GalleryPageEvent.CANNOT_SHOW -> scheduleImageAutoplay(position)
+            GalleryPageEvent.NEEDS_RETRY -> {
+                contentReadyPositions.remove(position)
+                scheduleImageAutoplay(position)
+            }
         }
     }
 
@@ -257,12 +262,14 @@ class GalleryPager @JvmOverloads constructor(
         }
 
         cancelImageAutoplay()
-        if (currentAdapter.getItemViewType(position) != GalleryPagerAdapter.ItemType.IMAGE.value) {
+        val holder = pager.findViewHolderForAdapterPosition(position) as? GalleryPagerItemViewHolder
+        // A page that can't be shown stays up as long as an image, so its message can be read.
+        val cannotShow = holder?.cannotShow == true
+        if (!cannotShow && currentAdapter.getItemViewType(position) != GalleryPagerAdapter.ItemType.IMAGE.value) {
             return
         }
 
-        val holder = pager.findViewHolderForAdapterPosition(position) as? GalleryPagerItemViewHolder
-        val ready = position in contentReadyPositions || holder?.contentReady == true
+        val ready = cannotShow || position in contentReadyPositions || holder?.contentReady == true
         if (!autoplayController.shouldScheduleImage(position, ready)) {
             return
         }
@@ -397,6 +404,10 @@ class GalleryPager @JvmOverloads constructor(
                     shareIntent.action = Intent.ACTION_SEND
                     shareIntent.setDataAndType(uri, type)
                     shareIntent.putExtra(Intent.EXTRA_STREAM, uri)
+                } else {
+                    // Still loading, or no longer available.
+                    Toast.makeText(context, R.string.error_while_sharing_file, Toast.LENGTH_SHORT).show()
+                    return@setOnMenuItemClickListener true
                 }
             }
 
@@ -536,6 +547,9 @@ abstract class GalleryPagerItemViewHolder(itemView: View) : RecyclerView.ViewHol
 
     val contentReady: Boolean
         get() = (itemView as? GalleryPage)?.contentReady == true
+
+    val cannotShow: Boolean
+        get() = (itemView as? GalleryPage)?.cannotShow == true
 }
 
 // These need to be different classes to prevent the RecyclerView from reusing the wrong viewholder

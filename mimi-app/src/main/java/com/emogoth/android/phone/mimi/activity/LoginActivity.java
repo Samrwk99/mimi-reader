@@ -18,6 +18,7 @@ import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.fourchan.FourChanConnector;
 import com.emogoth.android.phone.mimi.fourchan.FourChanHtmlParser;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
+import com.emogoth.android.phone.mimi.util.NetworkErrorMessage;
 import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.mimireader.chanlib.ChanConnector;
 
@@ -104,12 +105,16 @@ public class LoginActivity extends MimiActivity {
                                 } else if (result.isSuccess()) {
                                     Toast.makeText(LoginActivity.this, R.string.auth_success, Toast.LENGTH_SHORT).show();
                                     finish();
+                                } else {
+                                    errorMessage.setText(R.string.login_error);
                                 }
                             } catch (IOException e) {
+                                errorMessage.setText(R.string.login_error);
                                 Log.e(LOG_TAG, "Error logging in with chanpass", e);
                             }
                         }, throwable -> {
                             loginButton.setEnabled(true);
+                            errorMessage.setText(NetworkErrorMessage.resourceFor(throwable));
                             Log.w(LOG_TAG, "Error logging in", throwable);
                         });
 

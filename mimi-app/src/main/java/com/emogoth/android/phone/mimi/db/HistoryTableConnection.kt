@@ -245,16 +245,6 @@ object HistoryTableConnection {
         }
     }
 
-    @JvmStatic
-    fun getHistoryToPrune(days: Int): Single<List<History>> {
-        val oldestHistoryTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days.toLong())
-        return getInstance()?.history()?.getOldHistory(oldestHistoryTime, false)
-                ?.onErrorReturn { throwable: Throwable? ->
-                    Log.e(LOG_TAG, "Error deleting history from $days day(s) ago", throwable)
-                    emptyList()
-                } ?: Single.just(emptyList())
-    }
-
     /** Saves both values together, so screens watching history update once. */
     @JvmStatic
     fun setLastRead(boardName: String, threadId: Long, pos: Int, unread: Int): Single<Boolean> {
