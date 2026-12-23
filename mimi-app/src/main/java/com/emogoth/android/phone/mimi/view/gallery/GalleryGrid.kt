@@ -13,11 +13,9 @@ import androidx.core.util.contains
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.emogoth.android.phone.mimi.R
-import com.emogoth.android.phone.mimi.app.MimiApplication
-import com.emogoth.android.phone.mimi.util.MimiPrefs
 import com.emogoth.android.phone.mimi.util.MimiUtil
 import com.emogoth.android.phone.mimi.util.MediaThumbnail
-import com.emogoth.android.phone.mimi.util.Utils
+import com.emogoth.android.phone.mimi.viewmodel.GalleryChanges
 import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import java.util.*
 import kotlin.collections.ArrayList
@@ -78,6 +76,15 @@ class GalleryGrid @JvmOverloads constructor(context: Context, attrs: AttributeSe
         addView(grid)
     }
 
+    /** Call after files were added to the end of the list, or got a new address. */
+    fun onItemsChanged(changes: GalleryChanges) {
+        val adapter = adapter ?: return
+        changes.moved.forEach { adapter.notifyItemChanged(it) }
+        if (changes.added > 0) {
+            adapter.notifyItemRangeInserted(adapter.itemCount - changes.added, changes.added)
+        }
+    }
+
     fun selectItems(all: Boolean) {
         adapter?.selectItems(all)
         multipleItemsSelected?.invoke(getSelectedItems())
@@ -95,7 +102,6 @@ class GalleryGrid @JvmOverloads constructor(context: Context, attrs: AttributeSe
 
 class GalleryGridItemAdapter(val items: List<GalleryItem>) : RecyclerView.Adapter<GalleryGridItemViewHolder>() {
 
-    private val preloadEnabled: Boolean = MimiPrefs.preloadEnabled(MimiApplication.instance)
     var mode = GalleryGrid.MODE_OPEN
     private val selectedItemMap = LongSparseArray<Boolean>()
     var selectedChange: ((GalleryItem, Boolean) -> (Unit))? = null
@@ -105,7 +111,7 @@ class GalleryGridItemAdapter(val items: List<GalleryItem>) : RecyclerView.Adapte
         val inflater = LayoutInflater.from(parent.context)
         val view = inflater.inflate(R.layout.gallery_grid_item, parent, false)
 
-        return GalleryGridItemViewHolder(view, preloadEnabled)
+        return GalleryGridItemViewHolder(view)
     }
 
     override fun getItemCount(): Int {
@@ -171,7 +177,7 @@ class GalleryGridItemAdapter(val items: List<GalleryItem>) : RecyclerView.Adapte
 
 }
 
-class GalleryGridItemViewHolder(private val root: View, private val preloadEnabled: Boolean) : RecyclerView.ViewHolder(root) {
+class GalleryGridItemViewHolder(private val root: View) : RecyclerView.ViewHolder(root) {
     private val thumbView: AppCompatImageView = this.root.findViewById(R.id.gallery_thumbnail)
     private val selectedView: View = this.root.findViewById(R.id.selected)
     private val fileSizeText: TextView = this.root.findViewById(R.id.file_size)
@@ -189,9 +195,7 @@ class GalleryGridItemViewHolder(private val root: View, private val preloadEnabl
     var itemClicked: ((GalleryItem) -> (Unit))? = null
 
     fun bind(item: GalleryItem, mode: Int, itemSelected: Boolean) {
-        val useThumbnail = !Utils.isImageExtension(item.ext) || item.size >= 400000 || !preloadEnabled
-        val url = if (useThumbnail) item.thumbnailUrl else item.downloadUrl
-        MediaThumbnail.load(thumbView, url, item.ext)
+        MediaThumbnail.load(thumbView, item.thumbnailUrl, item.ext)
 
         this.selected = itemSelected
 

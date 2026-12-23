@@ -37,7 +37,7 @@
             app:title="@string/auto_refresh_interval_title" />
 
         <ListPreference
-            app:defaultValue="120"
+            app:defaultValue="300"
             app:entries="@array/backgroundRefreshIntervals"
             app:entryValues="@array/backgroundRefreshIntervalValues"
             app:iconSpaceReserved="false"
@@ -53,7 +53,7 @@
             app:title="@string/notifications_title" />
 
         <ListPreference
-            app:defaultValue="0"
+            app:defaultValue="3"
             app:entries="@array/history_prune_times"
             app:entryValues="@array/history_prune_time_values"
             app:iconSpaceReserved="false"

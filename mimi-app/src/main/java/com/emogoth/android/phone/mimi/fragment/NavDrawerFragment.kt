@@ -23,8 +23,6 @@ import com.emogoth.android.phone.mimi.activity.StartupActivity
 import com.emogoth.android.phone.mimi.db.BoardTableConnection.fetchBoard
 import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySchedulers
 import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySingleSchedulers
-import com.emogoth.android.phone.mimi.db.HistoryTableConnection.fetchHistory
-import com.emogoth.android.phone.mimi.db.HistoryTableConnection.fetchPost
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection.observeHistory
 import com.emogoth.android.phone.mimi.db.models.History
 import com.emogoth.android.phone.mimi.fourchan.FourChanCommentParser
@@ -41,10 +39,7 @@ import com.emogoth.android.phone.mimi.util.RxUtil
 import com.emogoth.android.phone.mimi.view.DrawerViewHolder
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.mimireader.chanlib.models.ChanBoard
-import io.reactivex.SingleObserver
-import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.disposables.Disposable
-import io.reactivex.schedulers.Schedulers
 
 class NavDrawerFragment : Fragment() {
     //    private var sharedPreferences: SharedPreferences? = null
@@ -55,6 +50,7 @@ class NavDrawerFragment : Fragment() {
     private var noBookmarksContainer: View? = null
     private var bookmarksItemContainer: ViewGroup? = null
     private var currentBookmarks: List<History>? = null
+    private var shownBookmarks: List<Any>? = null
     private var fontSizeId = 0
     private var layoutType: String? = null
     private var boardInfoSubscription: Disposable? = null
@@ -78,21 +74,13 @@ class NavDrawerFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        shownBookmarks = null
         val settingsRow = view.findViewById<View>(R.id.settings_row)
         settingsRow.setOnClickListener { v: View? ->
             startActivityForResult(Intent(activity, SettingsActivity::class.java), MimiActivity.SETTINGS_ID)
             toggleDrawer()
         }
         notificationContainer = view.findViewById(R.id.notification_container)
-        totalUnread(object : UnreadCountUpdate {
-            override fun OnUnreadCountUpdate(count: Int) {
-                if (activity != null) {
-                    val act = activity as MimiActivity
-                    val nc = notificationContainer
-                    nc?.addView(MimiUtil.getInstance().createActionBarNotification(act.layoutInflater, nc, count))
-                }
-            }
-        })
         val homeRow = view.findViewById<View>(R.id.home_row)
         homeRow.setOnClickListener { v: View? ->
             if (activity is HomeButtonListener) {
@@ -181,37 +169,58 @@ class NavDrawerFragment : Fragment() {
                         return@subscribe
                     }
                     currentBookmarks = bookmarks
-                    bookmarksItemContainer?.removeAllViews()
-                    bookmarksItemContainer?.addView(noBookmarksContainer)
-                    if (bookmarks.isNotEmpty()) {
-                        notificationContainer?.visibility = View.VISIBLE
-                        noBookmarksContainer?.visibility = View.GONE
-                        for (i in bookmarks.indices) {
-                            val bookmark = bookmarks[i]
-                            bookmark.orderId = i
-                            val row = (activity as FragmentActivity).layoutInflater.inflate(R.layout.bookmark_row_item, bookmarksItemContainer, false)
-                            row.setOnClickListener { v: View? ->
-                                sendBookmarkClickedEvent(bookmark)
-                                toggleDrawer()
-                            }
-                            bookmarksItemContainer?.addView(createBookmarkRow(bookmark, row))
-                        }
-                    } else {
-                        notificationContainer?.visibility = View.INVISIBLE
-                        noBookmarksContainer?.visibility = View.VISIBLE
+                    if ((activity as? MimiActivity)?.isNavDrawerOpen() == true) {
+                        showBookmarks()
                     }
-
-                    var unread = 0
-                    for (history in bookmarks) {
-                        unread += history.unreadCount
-                    }
-
-                    val act = activity as MimiActivity
-                    val nc = notificationContainer
-                    nc?.addView(MimiUtil.getInstance().createActionBarNotification(act.layoutInflater, nc, unread))
-
-
                 }) { throwable: Throwable? -> Log.e(LOG_TAG, "Error loading bookmarks", throwable) }
+    }
+
+    /**
+     * Builds the rows only when the drawer is opening or open and something has changed. This used
+     * to run after every pause in scrolling a thread, with the drawer closed.
+     */
+    fun showBookmarks() {
+        val bookmarks = currentBookmarks ?: return
+        if (activity == null || !isAdded) {
+            return
+        }
+        val content = bookmarks.map { listOf(it.threadId, it.boardName, it.unreadCount, it.watched, it.lastAccess) }
+        // The rows show times like "5 minutes ago", so they go stale after a minute.
+        val state = listOf(content, System.currentTimeMillis() / DateUtils.MINUTE_IN_MILLIS)
+        if (state == shownBookmarks) {
+            return
+        }
+        shownBookmarks = state
+
+        bookmarksItemContainer?.removeAllViews()
+        bookmarksItemContainer?.addView(noBookmarksContainer)
+        if (bookmarks.isNotEmpty()) {
+            notificationContainer?.visibility = View.VISIBLE
+            noBookmarksContainer?.visibility = View.GONE
+            for (i in bookmarks.indices) {
+                val bookmark = bookmarks[i]
+                bookmark.orderId = i
+                val row = (activity as FragmentActivity).layoutInflater.inflate(R.layout.bookmark_row_item, bookmarksItemContainer, false)
+                row.setOnClickListener { v: View? ->
+                    sendBookmarkClickedEvent(bookmark)
+                    toggleDrawer()
+                }
+                bookmarksItemContainer?.addView(createBookmarkRow(bookmark, row))
+            }
+        } else {
+            notificationContainer?.visibility = View.INVISIBLE
+            noBookmarksContainer?.visibility = View.VISIBLE
+        }
+
+        var unread = 0
+        for (history in bookmarks) {
+            unread += history.unreadCount
+        }
+
+        val act = activity as MimiActivity
+        val nc = notificationContainer
+        nc?.removeAllViews()
+        nc?.addView(MimiUtil.getInstance().createActionBarNotification(act.layoutInflater, nc, unread))
     }
 
     private fun sendBookmarkClickedEvent(bookmark: History) {
@@ -323,56 +332,10 @@ class NavDrawerFragment : Fragment() {
         }
     }
 
-    private fun postUnread(boardName: String, threadId: Long, callback: UnreadCountUpdate) {
-        fetchPost(boardName, threadId)
-                .subscribeOn(Schedulers.computation())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(object : SingleObserver<History> {
-                    override fun onSubscribe(d: Disposable) {
-                        // no op
-                    }
-
-                    override fun onSuccess(history: History) {
-                        callback.OnUnreadCountUpdate(history.unreadCount)
-                    }
-
-                    override fun onError(e: Throwable) {
-                        Log.e(LOG_TAG, "Error setting unread count badge", e)
-                    }
-                })
-    }
-
-    private fun totalUnread(callback: UnreadCountUpdate) {
-        fetchHistory(true)
-                .subscribeOn(Schedulers.computation())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(object : SingleObserver<List<History>> {
-                    override fun onSubscribe(d: Disposable) {
-                        // no op
-                    }
-
-                    override fun onSuccess(histories: List<History>) {
-                        var unread = 0
-                        for (history in histories) {
-                            unread += history.unreadCount
-                        }
-                        callback.OnUnreadCountUpdate(unread)
-                    }
-
-                    override fun onError(e: Throwable) {
-                        Log.e(LOG_TAG, "Error setting unread count badge", e)
-                    }
-                })
-    }
-
     override fun onDestroy() {
         super.onDestroy()
         RxUtil.safeUnsubscribe(bookmarkSubscription)
         RxUtil.safeUnsubscribe(boardInfoSubscription)
-    }
-
-    private interface UnreadCountUpdate {
-        fun OnUnreadCountUpdate(count: Int)
     }
 
     companion object {

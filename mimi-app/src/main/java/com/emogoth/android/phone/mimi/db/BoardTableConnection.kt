@@ -179,31 +179,12 @@ object BoardTableConnection {
 
     @JvmStatic
     fun resetStats(): Single<Boolean> {
-        return MimiDatabase.getInstance()?.boards()?.getVisibleBoards()?.flatMapIterable {
-            val allBoards = ArrayList<Board>()
-            allBoards.addAll(it)
-            allBoards
-        }?.single(Board())
-                ?.flatMap { board ->
-                    val b = Board(
-                            id = board.id,
-                            title = board.title,
-                            name = board.name,
-                            favorite = board.favorite,
-                            visible = board.visible,
-                            nsfw = board.nsfw,
-                            pages = board.pages,
-                            perPage = board.perPage,
-                            maxFileSize = board.maxFileSize,
-                            accessCount = 0,
-                            postCount = 0,
-                            lastAccessed = 0,
-                            orderIndex = board.orderIndex,
-                            category = board.category)
-
-                    val updated = MimiDatabase.getInstance()?.boards()?.updateBoard(b) ?: 0 > 0
-                    Single.just(updated)
-                } ?: Single.just(false)
+        return DatabaseUtils.singleOnIo {
+            val boardDao = MimiDatabase.getInstance()?.boards() ?: return@singleOnIo false
+            boardDao.update(boardDao.getAllSnapshot().map {
+                it.copy(accessCount = 0, postCount = 0, lastAccessed = 0)
+            }) > 0
+        }
     }
 
     @JvmStatic

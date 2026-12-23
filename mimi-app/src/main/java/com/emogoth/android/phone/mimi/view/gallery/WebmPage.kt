@@ -14,6 +14,7 @@ import com.emogoth.android.phone.mimi.databinding.ViewGalleryVideoErrorBinding
 import com.emogoth.android.phone.mimi.db.DatabaseUtils
 import com.emogoth.android.phone.mimi.util.MediaPlayerHelper
 import com.emogoth.android.phone.mimi.util.VideoPlaybackError
+import com.emogoth.android.phone.mimi.util.isFileGone
 import com.bumptech.glide.Glide
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 import io.reactivex.Flowable
@@ -38,7 +39,7 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             }
 
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                Log.d(LOG_TAG, "Surface texture updated")
+                // Called for every video frame, so it does nothing.
             }
 
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -112,7 +113,9 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
     }
 
     private fun updateVideoPlaybackState() {
-        if (downloadComplete && pageSelected && !hostPaused) {
+        if (pageSelected && downloadError != null) {
+            showDownloadError()
+        } else if (downloadComplete && pageSelected && !hostPaused) {
             controlView.setAudioLock(!viewModel.audioState.muted, false)
             controlView.setMuted(viewModel.audioState.muted, false)
 
@@ -123,9 +126,15 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             player?.mute(controlView.isMuted())
             player?.playVideo(downloadItem.file.toUri(), videoView, forceReloadOnNextPlayback)
             forceReloadOnNextPlayback = false
+            if (player?.isPlaying == true) {
+                // Already running, so no state change will follow.
+                controlView.paused = false
+                startTimer()
+            }
         } else if (downloadComplete && !pageSelected) {
             Glide.with(preview).clear(preview)
 
+            stopTimer()
             player?.removeListener(this)
             player?.detachVideo(videoView)
             videoView.keepScreenOn = false
@@ -141,22 +150,31 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             if (downloadItem.file.exists() && !downloadItem.file.delete()) {
                 Log.w(LOG_TAG, "Could not remove invalid cached video: ${downloadItem.file.absolutePath}")
             }
-            if (!retryDownload()) {
-                showPlaybackError(R.string.video_download_error, false, true)
-            }
+            retryDownload(byUser = true)
         } else if (downloadItem.file.exists() && downloadItem.file.length() > 0L) {
             updateVideoPlaybackState()
-        } else if (!retryDownload()) {
-            showPlaybackError(R.string.video_download_error, false, true)
+        } else {
+            retryDownload(byUser = true)
         }
     }
 
-    private fun showPlaybackError(messageRes: Int, canOpenExternally: Boolean, requiresDownload: Boolean = false) {
-        player?.pause()
+    private fun showDownloadError() {
+        val gone = downloadError?.isFileGone() == true
+        showPlaybackError(if (gone) R.string.gallery_file_gone else R.string.video_download_error,
+                canOpenExternally = false, requiresDownload = true, canRetry = !gone)
+    }
+
+    private fun showPlaybackError(messageRes: Int, canOpenExternally: Boolean, requiresDownload: Boolean = false,
+                                  canRetry: Boolean = true) {
+        // A page loading ahead must not pause the video being watched.
+        if (player?.ownsVideo(downloadItem.file.toUri(), videoView) == true) {
+            player.pause()
+        }
         videoView.keepScreenOn = false
         showPreviewView()
         retryRequiresDownload = requiresDownload
         errorBinding.videoErrorMessage.setText(messageRes)
+        errorBinding.videoRetryButton.visibility = if (canRetry) View.VISIBLE else View.GONE
         errorBinding.videoExternalButton.visibility = if (canOpenExternally) View.VISIBLE else View.GONE
         errorBinding.root.visibility = View.VISIBLE
     }
@@ -211,12 +229,11 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         controlView.setAudioLock(!viewModel.audioState.muted, false)
-        startTimer()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        videoTimerSubscription?.dispose()
+        stopTimer()
         player?.removeListener(this)
         player?.detachVideo(videoView)
         videoView.keepScreenOn = false
@@ -225,8 +242,16 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
 
     private var videoTimerSubscription: Disposable? = null
 
-    private fun startTimer() {
+    private fun stopTimer() {
         videoTimerSubscription?.dispose()
+        videoTimerSubscription = null
+    }
+
+    /** Moves the progress bar. Runs only while this page's video is playing. */
+    private fun startTimer() {
+        if (videoTimerSubscription != null) {
+            return
+        }
         videoTimerSubscription = Flowable.interval(250, TimeUnit.MILLISECONDS).timeInterval()
                 .compose(DatabaseUtils.applySchedulers())
                 .subscribe({
@@ -251,6 +276,12 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
     override fun onStateChanged(playWhenReady: Boolean, playbackState: Int) {
         Log.d(LOG_TAG, "State changed (playWhenReady: $playWhenReady, state: $playbackState)")
         videoView.keepScreenOn = pageSelected && playWhenReady
+        controlView.paused = !playWhenReady
+        if (pageSelected && playWhenReady && playbackState == Player.STATE_READY) {
+            startTimer()
+        } else {
+            stopTimer()
+        }
         if (pageSelected && playbackState == Player.STATE_ENDED) {
             notifyPlaybackCompleted()
         }
@@ -258,6 +289,7 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
 
     override fun onHostPause() {
         hostPaused = true
+        stopTimer()
         videoView.keepScreenOn = false
         if (player?.ownsVideo(downloadItem.file.toUri(), videoView) == true) {
             player.pause()
@@ -280,12 +312,21 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             VideoPlaybackError.Kind.GENERIC -> R.string.video_error_generic
         }
         val requiresDownload = kind == VideoPlaybackError.Kind.CORRUPT_OR_INCOMPLETE
-        videoView.post { showPlaybackError(message, downloadItem.file.exists(), requiresDownload) }
+        val unsupported = kind == VideoPlaybackError.Kind.UNSUPPORTED_FORMAT
+        val failedItem = downloadItem
+        videoView.post {
+            if (downloadItem === failedItem) {
+                showPlaybackError(message, failedItem.file.exists(), requiresDownload, canRetry = !unsupported)
+            }
+        }
+        if (unsupported) {
+            notifyCannotShow()
+        }
     }
 
     override fun onError(t: Throwable) {
         super.onError(t)
-        videoView.post { showPlaybackError(R.string.video_download_error, false, true) }
+        showDownloadError()
     }
 
     override fun onVideoSizeChanged(width: Int, height: Int, unappliedRotationDegrees: Int, pixelWidthHeightRatio: Float) {

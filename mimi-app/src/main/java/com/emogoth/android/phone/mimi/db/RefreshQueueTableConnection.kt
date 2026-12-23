@@ -39,9 +39,14 @@ object RefreshQueueTableConnection {
                 ?: Single.just(-1)
     }
 
+    /** Leaves exactly the live bookmarks in the queue, adding any that were missing. */
     @JvmStatic
-    fun removeUnwatched(): Single<Int> {
-        return MimiDatabase.getInstance()?.refreshQueue()?.removeUnwatched() ?: Single.just(-1)
+    fun keepOnlyBookmarks(): Single<Boolean> {
+        return DatabaseUtils.singleOnIo {
+            val refreshQueueDao = MimiDatabase.getInstance()?.refreshQueue() ?: return@singleOnIo false
+            refreshQueueDao.keepOnlyBookmarks()
+            true
+        }
     }
 
     @JvmStatic

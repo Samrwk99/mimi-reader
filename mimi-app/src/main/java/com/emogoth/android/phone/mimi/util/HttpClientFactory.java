@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import javax.net.SocketFactory;
 
 import okhttp3.Cache;
+import okhttp3.ConnectionPool;
 import okhttp3.Dispatcher;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
@@ -56,6 +57,11 @@ public class HttpClientFactory {
     private static final int DOWNLOAD_IO_TIMEOUT_SECONDS = 90;
     private static final int IMAGE_CONNECT_TIMEOUT_SECONDS = 10;
     private static final int IMAGE_IO_TIMEOUT_SECONDS = 20;
+    // A file on screen should not sit at 0% for long before trying a fresh connection.
+    private static final int GALLERY_IO_TIMEOUT_SECONDS = 15;
+    // Phones drop idle connections without telling the app, and a request sent down a dead one
+    // hangs until it times out. OkHttp would keep them for 5 minutes.
+    private static final int IDLE_CONNECTION_SECONDS = 45;
     // OkHttp allows 5 per host by default, which is slow for a thread full of tiny thumbnails.
     private static final int MAX_IMAGE_REQUESTS_PER_HOST = 10;
 
@@ -63,6 +69,7 @@ public class HttpClientFactory {
     private OkHttpClient apiClient;
     private OkHttpClient downloadClient;
     private OkHttpClient imageClient;
+    private OkHttpClient galleryClient;
     private SharedPrefsCookiePersistor cookiePersistor;
     private final ApiRequestLimiter apiRequestLimiter = new ApiRequestLimiter();
     private final MediaRateLimitInterceptor mediaRateLimiter = new MediaRateLimitInterceptor();
@@ -71,7 +78,7 @@ public class HttpClientFactory {
     private String archiveUserAgent;
 
     public enum ClientType {
-        API, DOWNLOAD, IMAGE
+        API, DOWNLOAD, IMAGE, GALLERY
     }
 
     public static HttpClientFactory getInstance() {
@@ -148,11 +155,16 @@ public class HttpClientFactory {
                 .connectTimeout(IMAGE_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(IMAGE_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .build();
+        galleryClient = downloadClient.newBuilder()
+                .connectTimeout(GALLERY_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(GALLERY_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build();
     }
 
     private OkHttpClient.Builder commonBuilder(PersistentCookieJar jar) {
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .cookieJar(jar)
+                .connectionPool(new ConnectionPool(5, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS))
                 .retryOnConnectionFailure(false)
                 .addNetworkInterceptor(headerInterceptor());
 
@@ -228,6 +240,11 @@ public class HttpClientFactory {
         return getClient(ClientType.IMAGE);
     }
 
+    /** Used by the full-screen viewer, which tries again by itself when a download stalls. */
+    public synchronized OkHttpClient getGalleryClient() {
+        return getClient(ClientType.GALLERY);
+    }
+
     /** CAPTCHA cookies apply only to the exact posting host, with no automatic redirects. */
     public OkHttpClient getPostingClient(String userAgent, String webCookies, String referer) {
         OkHttpClient base = getClient();
@@ -267,7 +284,7 @@ public class HttpClientFactory {
     }
 
     public synchronized OkHttpClient getClient(ClientType type) {
-        if (apiClient == null || downloadClient == null || imageClient == null) {
+        if (apiClient == null || downloadClient == null || imageClient == null || galleryClient == null) {
             init();
         }
         switch (type) {
@@ -275,6 +292,8 @@ public class HttpClientFactory {
                 return downloadClient;
             case IMAGE:
                 return imageClient;
+            case GALLERY:
+                return galleryClient;
             default:
                 return apiClient;
         }
@@ -284,6 +303,7 @@ public class HttpClientFactory {
         apiClient = null;
         downloadClient = null;
         imageClient = null;
+        galleryClient = null;
         cookiePersistor = null;
     }
 

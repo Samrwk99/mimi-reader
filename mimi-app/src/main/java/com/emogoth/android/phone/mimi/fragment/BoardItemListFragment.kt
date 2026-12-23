@@ -126,6 +126,7 @@ class BoardItemListFragment
     private var initDatabaseDisposable: Disposable? = null
     private var manageBoardsMenuItem: MenuItem? = null
     private var cachedContentSnackbar: Snackbar? = null
+    private var loadOnResume = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         retainInstance = false
@@ -281,7 +282,9 @@ class BoardItemListFragment
         RxUtil.safeUnsubscribe(boardInfoSubscription)
         val boardName = rawBoardName.replace("/".toRegex(), "").lowercase(Locale.ROOT).trim { it <= ' ' }
         boardInfoSubscription = fetchBoard(boardName)
-                .flatMap { chanBoard: ChanBoard -> setBoardVisibility(chanBoard, true) }
+                .flatMap { chanBoard: ChanBoard ->
+                    if (chanBoard.isEmpty) Single.error(NoSuchElementException(boardName)) else setBoardVisibility(chanBoard, true)
+                }
                 .flatMap { _ ->
                     val orderId = MimiUtil.getBoardOrder()
                     fetchBoards(orderId)
@@ -295,6 +298,9 @@ class BoardItemListFragment
                         if (manageBoardsMenuItem != null) {
                             manageBoardsMenuItem?.isEnabled = true
                         }
+                    } else if (allBoards.isNotEmpty()) {
+                        // A mistyped name shouldn't replace the whole list with an error.
+                        Toast.makeText(context ?: return@subscribe, getString(R.string.board_not_found, boardName), Toast.LENGTH_SHORT).show()
                     } else {
                         showError()
                     }
@@ -425,6 +431,10 @@ class BoardItemListFragment
                 .compose(applySingleSchedulers())
                 .subscribe({
                     dismissCachedContentWarning()
+                    if (!editMode) {
+                        // Show what was just saved. This also clears an earlier error.
+                        watchDatabase()
+                    }
                 }, { throwable ->
                     Log.e(LOG_TAG, "Error while fetching list of boards from the network", throwable)
                     if (allBoards.isNotEmpty()) {
@@ -433,6 +443,15 @@ class BoardItemListFragment
                         showError(throwable)
                     }
                 })
+    }
+
+    /** The first load also decides which boards are visible, so it can't be skipped. */
+    private fun reload() {
+        if (allBoards.isEmpty()) {
+            initDatabase()
+        } else {
+            loadBoards()
+        }
     }
 
     private fun watchDatabase() {
@@ -470,7 +489,7 @@ class BoardItemListFragment
         val errorStub = rootView?.findViewById<ViewStub>(R.id.error_container)
         errorStub?.setOnInflateListener { _: ViewStub?, view: View ->
             view.findViewById<TextView>(R.id.error_message).setText(messageResource)
-            view.findViewById<View>(R.id.retry_button).setOnClickListener { loadBoards() }
+            view.findViewById<View>(R.id.retry_button).setOnClickListener { reload() }
             errorSwitcher?.displayedChildId = view.id
             errorView = view
         }
@@ -538,8 +557,18 @@ class BoardItemListFragment
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (loadOnResume) {
+            loadOnResume = false
+            initDatabase()
+        }
+    }
+
     override fun onPause() {
         super.onPause()
+        // Leaving cancels the loading below, so it has to start again on return.
+        loadOnResume = allBoards.isEmpty()
         RxUtil.safeUnsubscribe(initDatabaseDisposable)
         RxUtil.safeUnsubscribe(fetchBoardsSubscription)
         RxUtil.safeUnsubscribe(watchDatabaseSubscription)
@@ -742,6 +771,7 @@ class BoardItemListFragment
 
     override fun onDestroyView() {
         dismissCachedContentWarning()
+        RxUtil.safeUnsubscribe(boardFetchDisposable)
         super.onDestroyView()
     }
 
@@ -779,7 +809,7 @@ class BoardItemListFragment
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.refresh_menu -> loadBoards()
+            R.id.refresh_menu -> reload()
             R.id.manage_boards_menu -> if (activity != null) {
                 activity?.startActionMode(actionMode)
             }

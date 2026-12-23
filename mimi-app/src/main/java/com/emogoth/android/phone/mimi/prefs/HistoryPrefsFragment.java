@@ -27,8 +27,10 @@ import androidx.preference.SwitchPreferenceCompat;
 
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
+import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.NotificationUtils;
+import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.google.android.material.snackbar.Snackbar;
 
 import io.reactivex.android.schedulers.AndroidSchedulers;
@@ -101,7 +103,7 @@ public class HistoryPrefsFragment extends PreferenceFragmentCompat {
         final SwitchPreferenceCompat saveHistory = findPreference(getString(R.string.save_history_pref));
         saveHistory.setOnPreferenceChangeListener((preference, newValue) -> {
             if (!((Boolean) newValue)) {
-                Disposable pruneSubscriber = MimiUtil.pruneHistory(0)
+                Disposable pruneSubscriber = HistoryTableConnection.forgetClosedThreads(OpenThreads.ids())
                         .subscribeOn(Schedulers.io())
                         .observeOn(AndroidSchedulers.mainThread())
                         .subscribe(aBoolean -> Snackbar.make(getView(), R.string.clearing_history, Snackbar.LENGTH_SHORT).show(), throwable -> Snackbar.make(getView(), R.string.error_while_clearing_history, Snackbar.LENGTH_SHORT).show());

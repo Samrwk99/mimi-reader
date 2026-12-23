@@ -52,6 +52,7 @@ public class MoreInfoPrefsFragment extends PreferenceFragmentCompat {
         bindProjectLink(R.string.credit_original_account_pref, R.string.credit_original_account_url);
         bindProjectLink(R.string.credit_blatzar_pref, R.string.credit_blatzar_url);
         bindProjectLink(R.string.credit_maintainer_pref, R.string.credit_maintainer_url);
+        bindProjectLink(R.string.credit_samrwk99_pref, R.string.credit_samrwk99_url);
         bindProjectLink(R.string.credit_provenance_pref, R.string.credit_provenance_url);
 
         final Preference privacy = findPreference(getString(R.string.privacy_pref));

@@ -66,6 +66,7 @@ import com.emogoth.android.phone.mimi.util.MimiPrefs;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.MediaContract;
 import com.emogoth.android.phone.mimi.util.MediaThumbnail;
+import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.emogoth.android.phone.mimi.view.GridItemImageView;
 import com.google.android.material.snackbar.Snackbar;
 import com.mimireader.chanlib.models.ChanPost;
@@ -283,7 +284,11 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         final HolderAbstractor viewHolder = new HolderAbstractor(holder);
 
         if (clickListener != null) {
-            viewHolder.cardRoot.setOnClickListener(v -> clickListener.onPostItemClick(v, postList, position, boardTitle, boardName, threadId));
+            viewHolder.cardRoot.setOnClickListener(v -> {
+                // The row may have moved since it was drawn, for example after a refresh.
+                final int current = MimiUtil.findPostPositionById(threadId, postList);
+                clickListener.onPostItemClick(v, postList, current >= 0 ? current : position, boardTitle, boardName, threadId);
+            });
         }
 
         if (viewHolder.flagIcon != null) {
@@ -519,20 +524,22 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
                 if (watched) {
                     viewHolder.bookmarkButton.setText(R.string.ic_bookmark_unset);
-                    HistoryTableConnection.removeHistory(boardName, threadId)
-                            .compose(DatabaseUtils.applySingleSchedulers())
-                            .subscribe();
-                    RefreshScheduler2.removeThread(boardName, threadId);
-//                    RefreshScheduler.getInstance().removeThread(boardName, threadId);
                 } else {
                     viewHolder.bookmarkButton.setText(R.string.ic_bookmark_set);
-                    RefreshScheduler2.addThread(boardName, threadId);
-//                    RefreshScheduler.getInstance().addThread(boardName, threadId, true);
                 }
 
-                HistoryTableConnection.setBookmark(boardName, threadId, !watched)
+                // Make sure the thread has a history row first: a bookmark is a flag on that row.
+                HistoryTableConnection.putHistory(boardName, threadId, threadItem, threadItem.getReplies() + 1)
+                        .flatMap(added -> HistoryTableConnection.setBookmark(boardName, threadId, !watched))
                         .compose(DatabaseUtils.applySingleSchedulers())
-                        .subscribe();
+                        .subscribe(saved -> {
+                            if (watched) {
+                                RefreshScheduler2.removeThread(boardName, threadId);
+                                OpenThreads.forgetIfClosed(threadId);
+                            } else {
+                                RefreshScheduler2.addThread(boardName, threadId);
+                            }
+                        }, throwable -> Log.e(LOG_TAG, "Error saving bookmark", throwable));
             });
         }
 
@@ -565,7 +572,10 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                     return postList.get(oldItemPosition).equals(posts.get(newItemPosition));
                 }
             }, false);
-            postList.remove(pos);
+            final ChanPost removed = postList.remove(pos);
+            if (postFilter != null) {
+                postFilter.remove(removed);
+            }
             result.dispatchUpdatesTo(this);
         }
     }
@@ -684,6 +694,11 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         postCount = posts.size();
         setup();
         result.dispatchUpdatesTo(this);
+    }
+
+    /** Call before showing a newly loaded board, so searching it doesn't bring back the old one. */
+    public void resetFilter() {
+        postFilter = null;
     }
 
     public List<ChanPost> getPosts() {
@@ -854,13 +869,20 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
     }
 
     private class PostFilter extends Filter {
-        private List<ChanPost> posts;
+        private volatile List<ChanPost> posts;
 
         PostFilter(List<ChanPost> posts) {
             if (posts == null) {
                 throw new NullPointerException("Cannot pass null post list into constructor");
             }
             this.posts = new ArrayList<>(posts);
+        }
+
+        void remove(ChanPost post) {
+            // A new list, because a search may be reading the current one.
+            final List<ChanPost> remaining = new ArrayList<>(posts);
+            remaining.remove(post);
+            posts = remaining;
         }
 
         @Override

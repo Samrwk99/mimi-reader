@@ -29,8 +29,8 @@ object FilterTableConnection {
     fun addFilter(filter: Filter): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
             val filterDao = getInstance()?.filters() ?: return@singleOnIo false
-            filterDao.upsert(filter)
-            true
+            // Fails when another board already has a filter with this name.
+            filterDao.insert(filter) != -1L || filterDao.update(filter) > 0
         }
     }
 

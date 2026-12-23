@@ -136,7 +136,7 @@ class FilterListLayoutTest {
                         assertEquals(replacement.name, holder.name.text.toString())
                         assertEquals(replacement.filter, holder.regex.text.toString())
                         assertTrue(holder.root.hasOnClickListeners())
-                        adapter.removeFilter(0)
+                        adapter.removeFilter(replacement)
                         assertEquals(0, adapter.itemCount)
                         assertEquals(1, removals)
                         adapter.setFilters(mutableListOf(first))

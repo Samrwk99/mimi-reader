@@ -62,6 +62,7 @@ import com.emogoth.android.phone.mimi.activity.TabsActivity;
 import com.emogoth.android.phone.mimi.activity.WebActivity;
 import com.emogoth.android.phone.mimi.adapter.ThreadListAdapter;
 import com.emogoth.android.phone.mimi.autorefresh.RefreshScheduler2;
+import com.emogoth.android.phone.mimi.autorefresh.ThreadRefresher;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
@@ -81,6 +82,7 @@ import com.emogoth.android.phone.mimi.util.GalleryScrollReceiver;
 import com.emogoth.android.phone.mimi.util.LayoutType;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.NetworkErrorMessage;
+import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.emogoth.android.phone.mimi.viewmodel.ThreadViewModel;
 import com.emogoth.android.phone.mimi.widget.MimiRecyclerView;
@@ -155,6 +157,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private boolean startPositionPending = true;
     private long savedTopPostId = -1;
     private int savedTopPostOffset = 0;
+    // True from when the thread is shown until its new posts have been requested.
+    private boolean fetchPending;
     private int postFromExtras = 0;
     private MenuItem bookmarkMenuItem;
     private Toolbar toolbar;
@@ -230,6 +234,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             }
 
         }
+        OpenThreads.opened(threadId);
 
 //        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
 //        prefs.edit().remove(RefreshJobService.NOTIFICATIONS_KEY_THREAD_SIZE + "." + threadId).apply();
@@ -266,6 +271,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         swipeRefreshLayout = view.findViewById(R.id.swipe_refresh_layout);
         rememberThreadScrollPosition = MimiUtil.rememberThreadScrollPosition(getActivity());
         findViewStub = view.findViewById(R.id.find_bar_stub);
+        findView = null;
 
         final MimiActivity activity = (MimiActivity) getActivity();
         toolbar = activity.getToolbar();
@@ -283,6 +289,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
         layoutManager = new ThreadLayoutManager(getActivity());
         recyclerView.setLayoutManager(layoutManager);
+        // Only changed rows are redrawn; the default animation would make them flash.
+        recyclerView.setItemAnimator(null);
         recyclerView.addItemDecoration(new DividerItemDecoration(recyclerView.getContext(), LinearLayoutManager.VERTICAL));
 
         threadListAdapter = new ThreadListAdapter(currentThread, getChildFragmentManager());
@@ -290,6 +298,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         if (currentThread.getPosts().size() > 1) {
             // Only the view was recreated; it restores its own scroll position.
             startPositionPending = false;
+            showContent();
         } else if (savedInstanceState != null) {
             savedTopPostId = savedInstanceState.getLong(STATE_TOP_POST_ID, -1);
             savedTopPostOffset = savedInstanceState.getInt(STATE_TOP_POST_OFFSET, 0);
@@ -364,7 +373,23 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 })
                 .subscribe();
 
-//        RxUtil.safeUnsubscribe(fetchThreadSubscription);
+        fetchPending = true;
+        if (isResumed()) {
+            fetchIfPending();
+        }
+    }
+
+    /**
+     * Loads new posts once per visit. Only the tab on screen is resumed, so tabs in the background
+     * no longer use up the one request per second that the visible one needs.
+     */
+    private void fetchIfPending() {
+        if (!fetchPending || viewModel == null) {
+            return;
+        }
+        fetchPending = false;
+
+        RxUtil.safeUnsubscribe(fetchThreadSubscription);
         fetchThreadSubscription = viewModel.fetchThread(false)
                 .subscribeOn(Schedulers.io())
                 .observeOn(AndroidSchedulers.mainThread())
@@ -377,9 +402,13 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                             final String archiveMessage = getString(R.string.archive_message, ((ArchivedChanThread) t).getName());
                             onErrorResponse(new Exception(archiveMessage));
                         }
+                        setThreadRemoved(true);
                     } else {
                         hideErrorMessage();
-                        Log.e(LOG_TAG, "Returned with " + t.getPosts().size() + " posts in thread /" + t.getBoardName() + "/" + t.getThreadId());
+                        // Nothing else hides the spinner when the thread has no replies yet.
+                        showContent();
+                        setThreadRemoved(ThreadRefresher.isGone(t));
+                        Log.d(LOG_TAG, "Returned with " + t.getPosts().size() + " posts in thread /" + t.getBoardName() + "/" + t.getThreadId());
                     }
                 })
                 .doOnError(this::onErrorResponse)
@@ -566,14 +595,16 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         textFindHandler.removeCallbacks(updateAdapterRunnable);
 
                         if (!TextUtils.isEmpty(s)) {
-                            textFindHandler.postDelayed(updateAdapterRunnable, 500);
+                            // The number found is updated by the filter callback set below.
+                            final String text = s.toString();
                             updateAdapterRunnable = () -> {
                                 if (threadListAdapter != null) {
-                                    threadListAdapter.getFilter().filter(s);
-                                    int count1 = threadListAdapter.getFilterCount();
-                                    foundText.setText(inflated.getResources().getString(R.string.found_number, count1));
+                                    threadListAdapter.getFilter().filter(text);
                                 }
                             };
+                            textFindHandler.postDelayed(updateAdapterRunnable, 500);
+                        } else {
+                            threadListAdapter.clearFilter();
                         }
                     }
                 }
@@ -734,7 +765,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         .observeOn(AndroidSchedulers.mainThread())
                         .subscribe(success -> {
                             if (success && currentThread.getPosts().size() > 0) {
-                                post.setWatched(bookmarked);
+                                post.setWatched(!bookmarked);
                             }
                         });
             }
@@ -763,7 +794,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         }
                     } else {
                         hideErrorMessage();
-                        if (chanThread.getPosts().size() > 0 && showLoading) {
+                        setThreadRemoved(ThreadRefresher.isGone(chanThread));
+                        if (chanThread.getPosts().size() > 0) {
                             showContent();
                         } else if (showLoading) {
                             onErrorResponse(new Exception("Empty response from server"));
@@ -1024,7 +1056,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             public void onQuoteSelection(View view, ChanPost post, int start, int end) {
                 if (post.getCom() != null) {
                     String quote = post.getComment().toString();
-                    if (!TextUtils.isEmpty(quote) && start < quote.length() && end <= quote.length()) {
+                    if (!TextUtils.isEmpty(quote) && start >= 0 && start < end && end <= quote.length()) {
                         quote = ">" + quote.substring(start, end);
                         quote = quote.replace("\n", "\n>");
                     }
@@ -1173,14 +1205,19 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             retryMessageButton.setOnClickListener(view -> refresh(true));
         }
 
-        if (viewModel.bookmarked()) {
-            RxUtil.safeUnsubscribe(historyRemovedSubscription);
-            historyRemovedSubscription = HistoryTableConnection.setHistoryRemovedStatus(boardName, threadId, true)
-                    .compose(DatabaseUtils.applySingleSchedulers())
-                    .subscribe();
+        if (ThreadRefresher.isGone(error)) {
+            setThreadRemoved(true);
         }
 
         Log.d(LOG_TAG, "Exception while accessing network", error);
+    }
+
+    /** Removed threads are no longer refreshed, so this must only be set when one is really over. */
+    private void setThreadRemoved(boolean removed) {
+        RxUtil.safeUnsubscribe(historyRemovedSubscription);
+        historyRemovedSubscription = HistoryTableConnection.setHistoryRemovedStatus(boardName, threadId, removed)
+                .compose(DatabaseUtils.applySingleSchedulers())
+                .subscribe(updated -> { }, error -> Log.e(LOG_TAG, "Error saving the thread status", error));
     }
 
     private void hideErrorMessage() {
@@ -1205,6 +1242,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     public void onResume() {
         super.onResume();
 
+        fetchIfPending();
         RefreshScheduler2.addThread(boardName, threadId);
     }
 
@@ -1244,7 +1282,10 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 //
 //        }
 
-        recyclerView.clearOnScrollListeners();
+        // Only this one: the fast scroller has its own listener and would stop following the list.
+        if (recyclerViewScrollListener != null) {
+            recyclerView.removeOnScrollListener(recyclerViewScrollListener);
+        }
     }
 
     @Override
@@ -1289,6 +1330,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             RefreshScheduler2.removeThread(boardName, threadId);
 //            RefreshScheduler.getInstance().removeThread(boardName, threadId);
         }
+        OpenThreads.closed(threadId, isRemoving() || requireActivity().isFinishing());
 
         if (threadListAdapter != null) {
             threadListAdapter.setOnFilterUpdateCallback(null);
@@ -1394,20 +1436,10 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                     for (final String id : replies) {
 
                         if (TextUtils.isDigitsOnly(id)) {
-                            int index = -1;
-                            try {
-                                index = MimiUtil.findPostPositionById(Integer.parseInt(id), currentThread.getPosts());
-                                ChanPost post = currentThread.getPosts().get(index);
-
-                                if (post != null) {
-                                    postNumbers.add(String.valueOf(post.getNo()));
-                                }
-                            } catch (ArrayIndexOutOfBoundsException e) {
-                                Log.e(LOG_TAG, "post id: " + id);
-                                Log.i(LOG_TAG, "index: " + index);
-
-                                e.printStackTrace();
-
+                            if (MimiUtil.findPostPositionById(Long.parseLong(id), currentThread.getPosts()) >= 0) {
+                                postNumbers.add(id);
+                            } else {
+                                // The post was deleted or belongs to another thread.
                                 Toast.makeText(getActivity(), R.string.error_occurred, Toast.LENGTH_SHORT).show();
                             }
                         } else {

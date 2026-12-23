@@ -30,6 +30,15 @@ class ImagePage(context: Context, viewModel: GalleryViewModel) : GalleryPage(con
         }
 
         try {
+            view.setOnImageEventListener(object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
+                override fun onImageLoadError(e: Exception) {
+                    // Downloaded, but damaged.
+                    loaded = false
+                    view.visibility = View.INVISIBLE
+                    showLoadError()
+                    notifyNeedsRetry()
+                }
+            })
             view.setImage(ImageSource.uri(downloadItem.file.toUri()))
             loaded = true
             notifyContentReady()
@@ -44,5 +53,6 @@ class ImagePage(context: Context, viewModel: GalleryViewModel) : GalleryPage(con
         super.onError(t)
 
         view.visibility = View.INVISIBLE
+        showLoadError()
     }
 }

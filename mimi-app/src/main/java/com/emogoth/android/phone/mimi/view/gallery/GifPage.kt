@@ -2,11 +2,10 @@ package com.emogoth.android.phone.mimi.view.gallery
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
-import com.google.android.material.snackbar.Snackbar
 
 import pl.droidsonroids.gif.GifDrawable
 import pl.droidsonroids.gif.GifImageView
@@ -48,8 +47,15 @@ open class GifPage(context: Context, viewModel: GalleryViewModel) : GalleryPage(
             loaded = true
             notifyContentReady()
         } catch (e: Exception) {
-            Snackbar.make(this, R.string.could_not_load_gif, Snackbar.LENGTH_SHORT).setAction(R.string.retry) { onComplete() }.show()
+            Log.w(LOG_TAG, "Could not open GIF", e)
+            showLoadError()
+            notifyNeedsRetry()
         }
+    }
+
+    override fun onError(t: Throwable) {
+        super.onError(t)
+        showLoadError()
     }
 
     override fun onPageSelectedChange(selected: Boolean) {

@@ -35,6 +35,7 @@ import com.emogoth.android.phone.mimi.fourchan.FourChanConnector;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
 import com.emogoth.android.phone.mimi.util.LayoutType;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
+import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.mimireader.chanlib.ChanConnector;
 import com.mimireader.chanlib.models.ChanArchive;
 
@@ -81,6 +82,11 @@ public class StartupActivity extends Activity {
 
         final String act = prefs.getString(startActivityPref, getDefaultStartupActivity());
         final Class c = startupActivities.get(act) == null ? startupActivities.get(getDefaultStartupActivity()) : startupActivities.get(act);
+
+        if (c != TabsActivity.class) {
+            // The tabs screen does this itself, because it knows which tabs are coming back.
+            OpenThreads.forgetClosed();
+        }
 
         final Bundle args = getIntent().getExtras();
         final Intent i = new Intent(this, c);

@@ -100,6 +100,14 @@ class DownloadToFileTest {
     }
 
     @Test
+    fun onlyProblemsThatMayPassAreTriedAgain() {
+        assertTrue(java.net.SocketTimeoutException("timeout").mayPass())
+        assertTrue(MediaDownloadHttpException(502, "https://i.4cdn.org/g/1.webm").mayPass())
+        assertFalse(MediaDownloadHttpException(404, "https://i.4cdn.org/g/1.webm").mayPass())
+        assertFalse(MediaSizeException("Unexpected download size").mayPass())
+    }
+
+    @Test
     fun closesAndRemovesPartialDownloadsBeforeReportingReadFailures() {
         val body = ByteArray(8192) { 0x46 }
         server.enqueue(MockResponse().setBody(okio.Buffer().write(body))

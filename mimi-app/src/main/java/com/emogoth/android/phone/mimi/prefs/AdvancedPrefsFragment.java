@@ -115,7 +115,8 @@ public class AdvancedPrefsFragment extends PreferenceFragmentCompat {
                 dialogBuilder.setMessage(R.string.are_you_sure);
                 dialogBuilder.setPositiveButton(R.string.yes, (dialog, which) -> {
                     MimiUtil.getInstance().logout();
-                    chanpassLogin.setTitle(R.string.chanpass_login);
+                    // Also makes the button open the login screen again.
+                    setupPrefs();
                 });
                 dialogBuilder.setNegativeButton(R.string.no, (dialog, which) -> dialog.dismiss());
 

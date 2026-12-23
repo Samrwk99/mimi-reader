@@ -1,6 +1,7 @@
 package com.emogoth.android.phone.mimi.viewmodel
 
 import android.util.Log
+import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.async.ProcessThreadTask
 import com.emogoth.android.phone.mimi.db.ArchivedPostTableConnection
 import com.emogoth.android.phone.mimi.db.CatalogTableConnection
@@ -8,6 +9,7 @@ import com.emogoth.android.phone.mimi.db.HistoryTableConnection
 import com.emogoth.android.phone.mimi.db.PostTableConnection
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection
 import com.emogoth.android.phone.mimi.db.models.Archive
+import com.emogoth.android.phone.mimi.db.models.ArchivedPost
 import com.emogoth.android.phone.mimi.fourchan.FourChanConnector
 import com.emogoth.android.phone.mimi.util.ArchivesManager
 import com.emogoth.android.phone.mimi.util.HttpClientFactory
@@ -24,6 +26,11 @@ import java.util.*
 import kotlin.collections.ArrayList
 
 open class ChanDataSource {
+    companion object {
+        /** How many threads keep a saved copy, not counting bookmarks. */
+        private const val SAVED_THREADS = 50
+    }
+
     private val TAG = ChanDataSource::class.java.simpleName
 
     var userPosts = ArrayList<Long>()
@@ -56,32 +63,56 @@ open class ChanDataSource {
                 }
                 .combineLatest(ArchivedPostTableConnection.watchPosts(boardName, threadId))
                 .flatMap { data ->
-                    var chanThread = data.first
-                    val archivedPosts = data.second
-
-                    Log.d(TAG, "Thread contains ${chanThread.posts.size} posts from the database with ${archivedPosts.size} archive augmentations")
-
-                    if (archivedPosts.isNotEmpty()) {
-                        chanThread = ArchivedChanThread(boardName, threadId, ArrayList(), archivedPosts[0].archiveName, archivedPosts[0].archiveDomain)
-                        for (archivedPost in archivedPosts) {
-                            val item = data.first.posts.find { it.no == archivedPost.postId }
-                                    ?: ChanPost()
-
-                            if (!item.empty()) {
-                                val post = ArchivedChanPost(item, archivedPost.mediaLink, archivedPost.thumbLink)
-                                chanThread.posts.add(post)
-                            }
-                        }
-                    }
-
-                    Flowable.just(chanThread)
+                    Flowable.just(withArchiveLinks(boardName, threadId, data.first, data.second))
                 }
     }
 
-    fun fetchThread(boardName: String, threadId: Long, size: Int = 0): Single<ChanThread> {
+    /** Uses the archive's links for the files of a thread that has gone from the site. */
+    protected fun withArchiveLinks(boardName: String, threadId: Long, savedThread: ChanThread, archivedPosts: List<ArchivedPost>): ChanThread {
+        Log.d(TAG, "Thread contains ${savedThread.posts.size} posts from the database with ${archivedPosts.size} archive augmentations")
+        if (archivedPosts.isEmpty()) {
+            return savedThread
+        }
+
+        val chanThread = ArchivedChanThread(boardName, threadId, ArrayList(), archivedPosts[0].archiveName, archivedPosts[0].archiveDomain)
+        for (archivedPost in archivedPosts) {
+            val item = savedThread.posts.find { it.no == archivedPost.postId }
+                    ?: ChanPost()
+
+            if (!item.empty()) {
+                val post = ArchivedChanPost(item, archivedPost.mediaLink, archivedPost.thumbLink)
+                chanThread.posts.add(post)
+            }
+        }
+        return chanThread
+    }
+
+    /**
+     * While "Save History" is off only threads that are already saved are saved again. [opened] is
+     * for the thread screen, which saves the thread for as long as it is open.
+     */
+    @JvmOverloads
+    fun fetchThread(boardName: String, threadId: Long, size: Int = 0, opened: Boolean = false): Single<ChanThread> {
         return chanConnector.fetchThread(boardName, threadId, ChanConnector.CACHE_DEFAULT)
                 .onErrorResumeNext { throwable: Throwable -> fetchArchivesOrError(boardName, threadId, throwable).first(ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), throwable)) }
-                .flatMap { chanThread -> cacheFetchedThread(boardName, threadId, size, chanThread) }
+                .flatMap { chanThread ->
+                    shouldSave(boardName, threadId, opened).flatMap { save ->
+                        when {
+                            save -> cacheFetchedThread(boardName, threadId, size, chanThread)
+                            chanThread is ArchivedChanThread ->
+                                ArchivedPostTableConnection.removeThread(boardName, threadId).map { chanThread }
+                            else -> Single.just(chanThread)
+                        }
+                    }
+                }
+    }
+
+    private fun shouldSave(boardName: String, threadId: Long, opened: Boolean): Single<Boolean> {
+        return if (opened || MimiUtil.historyEnabled(MimiApplication.instance)) {
+            Single.just(true)
+        } else {
+            HistoryTableConnection.isSaved(boardName, threadId).onErrorReturnItem(false)
+        }
     }
 
     private fun cacheFetchedThread(
@@ -97,7 +128,7 @@ open class ChanDataSource {
             return Single.just(chanThread)
         }
 
-        return HistoryTableConnection.keepLatest(5)
+        return HistoryTableConnection.keepLatest(SAVED_THREADS, threadId)
                 .flatMap {
                     HistoryTableConnection.putHistory(
                             boardName,
@@ -150,7 +181,8 @@ open class ChanDataSource {
                     // an ErrorChanThread object by itself.
                     .onErrorReturn {
                         Log.e(TAG, "Could not fetch archive for /$boardName/$threadId", it)
-                        ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), it)
+                        // Report the original 404: the thread is gone, whatever the archive said.
+                        ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), throwable)
                     }
                     .zipWith(ArchivedPostTableConnection.removeThread(boardName, threadId))
                     .flatMap { (a, _) ->
@@ -171,8 +203,7 @@ open class ChanDataSource {
     }
 
     fun updateHistoryLastRead(boardName: String, threadId: Long, lastReadPosition: Int, unreadCount: Int): Single<Boolean> {
-        return HistoryTableConnection.setLastReadPos(boardName, threadId, lastReadPosition)
-                .flatMap { HistoryTableConnection.setUnreadCount(boardName, threadId, if (unreadCount < 0) 0 else unreadCount) }
+        return HistoryTableConnection.setLastRead(boardName, threadId, lastReadPosition, unreadCount.coerceAtLeast(0))
     }
 
     fun updateHistoryBookmark(boardName: String, threadId: Long, bookmarked: Boolean): Single<Boolean> {
@@ -181,13 +212,13 @@ open class ChanDataSource {
 
     fun fetchCatalog(boardName: String): Single<ChanCatalog> {
         return chanConnector.fetchCatalog(boardName)
-                .flatMap { catalog ->
-                    CatalogTableConnection.replacePosts(catalog)
-                            .onErrorReturn { error ->
-                                Log.e(TAG, "Could not cache catalog /$boardName/", error)
-                                false
-                            }
-                            .map { catalog }
+                .doOnSuccess { catalog ->
+                    // Save a copy in the background; showing the board doesn't need to wait for it.
+                    val copy = ChanCatalog()
+                    copy.boardName = catalog.boardName
+                    copy.posts = ArrayList(catalog.posts ?: emptyList())
+                    val saving = CatalogTableConnection.replacePosts(copy)
+                            .subscribe({}, { error -> Log.e(TAG, "Could not cache catalog /$boardName/", error) })
                 }
                 .onErrorResumeNext { error: Throwable ->
                     Log.w(TAG, "Could not refresh catalog /$boardName/; loading cached content", error)

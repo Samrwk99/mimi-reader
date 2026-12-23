@@ -101,7 +101,6 @@ public class FourChanConnector extends ChanConnector {
                     cat.setBoardName(boardName);
                     List<ChanPost> posts = new ArrayList<>();
                     for (FourChanPost fourChanPost : FourChanResponseValidator.requireCatalogPosts(fourChanThreadPages)) {
-                        fourChanPost.processComment(MimiApplication.getInstance().getApplicationContext(), boardName, 0);
                         posts.add(fourChanPost.toPost());
                     }
                     cat.addPosts(posts);

@@ -42,6 +42,7 @@ import com.emogoth.android.phone.mimi.activity.MimiActivity;
 import com.emogoth.android.phone.mimi.activity.PostItemDetailActivity;
 import com.emogoth.android.phone.mimi.activity.PostItemListActivity;
 import com.emogoth.android.phone.mimi.adapter.HistoryAdapter;
+import com.emogoth.android.phone.mimi.app.MimiApplication;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.db.models.History;
@@ -83,6 +84,7 @@ public class HistoryFragment extends MimiFragmentBase {
     private boolean isBookmarks = false;
 
     private Disposable fetchHistorySubscription;
+    private boolean savingHistory = true;
     private Toolbar toolbar;
     private ItemTouchHelper recyclerViewTouchHelper;
     private ItemTouchHelper.Callback touchHelperCallback;
@@ -221,20 +223,23 @@ public class HistoryFragment extends MimiFragmentBase {
         final int loaderId = MimiUtil.getInstance().getLoaderId(((Object) this).getClass());
         Log.i(LOG_TAG, "Loading history using loader id=" + loaderId);
 
-        if (historyQuery == HistoryTableConnection.BOOKMARKS) {
-            emptyListMessage.setText(R.string.no_bookmarks_message);
-        } else {
-            emptyListMessage.setText(R.string.no_history_message);
-        }
-
         loadHistory(isBookmarks);
+        emptyListMessage.setText(getEmptyMessage());
+    }
+
+    private int getEmptyMessage() {
+        if (historyQuery == HistoryTableConnection.BOOKMARKS) {
+            return R.string.no_bookmarks_message;
+        }
+        return savingHistory ? R.string.no_history_message : R.string.save_history_summary_off;
     }
 
     private ItemTouchHelper.Callback createTouchHelperCallback() {
         return new ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP | ItemTouchHelper.DOWN, ItemTouchHelper.LEFT) {
             @Override
             public boolean isLongPressDragEnabled() {
-                return true;
+                // History is sorted by when each thread was opened.
+                return isBookmarks;
             }
 
             @Override
@@ -325,7 +330,12 @@ public class HistoryFragment extends MimiFragmentBase {
 
     private void loadHistory(boolean watched) {
         RxUtil.safeUnsubscribe(fetchHistorySubscription);
-        fetchHistorySubscription = HistoryTableConnection.observeHistory(watched)
+        savingHistory = MimiUtil.historyEnabled(MimiApplication.getInstance());
+        // With saving off, the only threads left are open ones, and those aren't history.
+        final Flowable<List<History>> source = watched || savingHistory
+                ? HistoryTableConnection.observeHistory(watched)
+                : Flowable.just(Collections.emptyList());
+        fetchHistorySubscription = source
                 .flatMap((Function<List<History>, Flowable<List<History>>>) histories -> {
                     FourChanCommentParser.Builder builder = new FourChanCommentParser.Builder();
                     builder.setContext(getActivity())
@@ -393,11 +403,7 @@ public class HistoryFragment extends MimiFragmentBase {
             historyRetryButton.setVisibility(View.GONE);
         }
         if (emptyListMessage != null) {
-            emptyListMessage.setText(
-                    historyQuery == HistoryTableConnection.BOOKMARKS
-                            ? R.string.no_bookmarks_message
-                            : R.string.no_history_message
-            );
+            emptyListMessage.setText(getEmptyMessage());
         }
     }
 
@@ -469,6 +475,9 @@ public class HistoryFragment extends MimiFragmentBase {
 
         if (historyAdapter != null) {
             historyAdapter.notifyDataSetChanged();
+        }
+        if (savingHistory != MimiUtil.historyEnabled(MimiApplication.getInstance())) {
+            loadHistory(isBookmarks);
         }
     }
 

@@ -1,6 +1,7 @@
 package com.emogoth.android.phone.mimi.app
 
 import android.app.Application
+import android.content.SharedPreferences
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -11,8 +12,10 @@ import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.autorefresh.RefreshScheduler2
 import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySingleSchedulers
 import com.emogoth.android.phone.mimi.db.HiddenThreadTableConnection
+import com.emogoth.android.phone.mimi.db.HistoryTableConnection
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection
 import com.emogoth.android.phone.mimi.util.MimiUtil
+import io.reactivex.Single
 import io.reactivex.exceptions.UndeliverableException
 import io.reactivex.plugins.RxJavaPlugins
 import java.io.IOException
@@ -20,7 +23,8 @@ import java.net.SocketException
 
 
 open class MimiApplication : Application() {
-    var background = false
+    // Android can start the app just to run the refresh job, with no screen open.
+    var background = true
         private set
 
     override fun onCreate() {
@@ -42,9 +46,10 @@ open class MimiApplication : Application() {
                     .putBoolean(getString(R.string.use_crappy_video_player), useCrappyVideoPlayer)
                     .apply()
         }
-        val historyPruneDays = preferences.getString(getString(R.string.history_prune_time_pref), "0")?.toInt()
-                ?: 0
+        val historyPruneDays = preferences.getString(getString(R.string.history_prune_time_pref), "3")?.toInt()
+                ?: 3
         val disposable = MimiUtil.pruneHistory(historyPruneDays)
+                .flatMap { retryRemovedBookmarksOnce(preferences) }
                 .flatMap { HiddenThreadTableConnection.prune(5) }
                 .flatMap { UserPostTableConnection.prune(7) }
                 .flatMap { MimiUtil.removeStalePosts() }
@@ -57,6 +62,21 @@ open class MimiApplication : Application() {
                     }
                 }) { throwable: Throwable? -> Log.e(LOG_TAG, "Caught exception while setting up database", throwable) }
 
+    }
+
+    /**
+     * Older versions stopped refreshing a bookmark after any error. Check them all again once;
+     * threads that are really gone are marked as such on the next refresh.
+     */
+    private fun retryRemovedBookmarksOnce(preferences: SharedPreferences): Single<Boolean> {
+        if (preferences.getBoolean(REMOVED_BOOKMARKS_RETRIED, false)) {
+            return Single.just(true)
+        }
+        return HistoryTableConnection.retryRemovedBookmarks()
+                .map {
+                    preferences.edit().putBoolean(REMOVED_BOOKMARKS_RETRIED, true).apply()
+                    true
+                }
     }
 
     private fun createLifecycleListener() {
@@ -106,6 +126,7 @@ open class MimiApplication : Application() {
 
     companion object {
         private val LOG_TAG = MimiApplication::class.java.simpleName
+        private const val REMOVED_BOOKMARKS_RETRIED = "removed_bookmarks_retried"
 
         @JvmStatic
         lateinit var instance: MimiApplication

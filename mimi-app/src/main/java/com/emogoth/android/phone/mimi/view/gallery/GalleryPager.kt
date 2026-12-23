@@ -22,6 +22,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.databinding.ViewGalleryPagerBinding
 import com.emogoth.android.phone.mimi.util.*
+import com.emogoth.android.phone.mimi.viewmodel.GalleryChanges
 import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 
@@ -247,6 +248,11 @@ class GalleryPager @JvmOverloads constructor(
                 scheduleImageAutoplay(position)
             }
             GalleryPageEvent.PLAYBACK_COMPLETED -> advanceFrom(position)
+            GalleryPageEvent.CANNOT_SHOW -> scheduleImageAutoplay(position)
+            GalleryPageEvent.NEEDS_RETRY -> {
+                contentReadyPositions.remove(position)
+                scheduleImageAutoplay(position)
+            }
         }
     }
 
@@ -257,12 +263,14 @@ class GalleryPager @JvmOverloads constructor(
         }
 
         cancelImageAutoplay()
-        if (currentAdapter.getItemViewType(position) != GalleryPagerAdapter.ItemType.IMAGE.value) {
+        val holder = pager.findViewHolderForAdapterPosition(position) as? GalleryPagerItemViewHolder
+        // A page that can't be shown stays up as long as an image, so its message can be read.
+        val cannotShow = holder?.cannotShow == true
+        if (!cannotShow && currentAdapter.getItemViewType(position) != GalleryPagerAdapter.ItemType.IMAGE.value) {
             return
         }
 
-        val holder = pager.findViewHolderForAdapterPosition(position) as? GalleryPagerItemViewHolder
-        val ready = position in contentReadyPositions || holder?.contentReady == true
+        val ready = cannotShow || position in contentReadyPositions || holder?.contentReady == true
         if (!autoplayController.shouldScheduleImage(position, ready)) {
             return
         }
@@ -320,6 +328,25 @@ class GalleryPager @JvmOverloads constructor(
             } else {
                 null
             }
+        }
+    }
+
+    /** Call after files were added to the end of the list, or got a new address. */
+    fun onItemsChanged(changes: GalleryChanges) {
+        val adapter = adapter ?: return
+        for (position in changes.moved) {
+            contentReadyPositions.remove(position)
+            // The payload keeps the same page instead of fading in a second one.
+            adapter.notifyItemChanged(position, changes)
+        }
+        if (changes.added > 0) {
+            adapter.notifyItemRangeInserted(adapter.itemCount - changes.added, changes.added)
+            if (!actionBar?.subtitle.isNullOrEmpty()) {
+                actionBar?.subtitle = "${pagerPosition + 1} / ${adapter.itemCount}"
+            }
+            // The slideshow may have been waiting on what used to be the last file.
+            autoplayController.onPageSelected(pagerPosition, adapter.itemCount)
+            scheduleImageAutoplay(pagerPosition)
         }
     }
 
@@ -397,6 +424,10 @@ class GalleryPager @JvmOverloads constructor(
                     shareIntent.action = Intent.ACTION_SEND
                     shareIntent.setDataAndType(uri, type)
                     shareIntent.putExtra(Intent.EXTRA_STREAM, uri)
+                } else {
+                    // Still loading, or no longer available.
+                    Toast.makeText(context, R.string.error_while_sharing_file, Toast.LENGTH_SHORT).show()
+                    return@setOnMenuItemClickListener true
                 }
             }
 
@@ -536,6 +567,9 @@ abstract class GalleryPagerItemViewHolder(itemView: View) : RecyclerView.ViewHol
 
     val contentReady: Boolean
         get() = (itemView as? GalleryPage)?.contentReady == true
+
+    val cannotShow: Boolean
+        get() = (itemView as? GalleryPage)?.cannotShow == true
 }
 
 // These need to be different classes to prevent the RecyclerView from reusing the wrong viewholder

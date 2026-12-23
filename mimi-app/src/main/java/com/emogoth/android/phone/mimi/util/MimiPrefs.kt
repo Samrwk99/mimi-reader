@@ -19,6 +19,12 @@ class MimiPrefs {
         }
 
         @JvmStatic
+        fun networkConnected(app: Context): Boolean {
+            val connManager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            return connManager.activeNetwork != null
+        }
+
+        @JvmStatic
         fun wifiConnected(app: Context): Boolean {
             val connManager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -89,7 +95,7 @@ class MimiPrefs {
         fun backgroundRefreshInterval(): Int {
             val context = MimiApplication.instance.applicationContext
             val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-            return prefs.getString(context.getString(R.string.background_auto_refresh_time), "120")?.toInt() ?: 120
+            return prefs.getString(context.getString(R.string.background_auto_refresh_time), "300")?.toInt() ?: 300
         }
 
         @JvmStatic

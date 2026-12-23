@@ -85,7 +85,7 @@ class RepliesDialogContentFragment : Fragment() {
                     val posts: ArrayList<ChanPost> = ArrayList()
                     for (reply in replies) {
                         for (post in second.posts) {
-                            if (post.no == reply.toInt().toLong()) {
+                            if (post.no == reply.toLongOrNull()) {
                                 posts.add(post)
                             }
                         }

@@ -213,6 +213,8 @@ public final class FourChanCommentParser extends CommentParser {
             }
         }
 
+        // An empty tag such as <s></s> matches everywhere, so the loops below skip it. Searching for
+        // it would never finish.
         boolean done = false;
         while (!done) {
 
@@ -231,6 +233,9 @@ public final class FourChanCommentParser extends CommentParser {
 
                 // set end to be the start of quoteEnd
                 end = rawPost.indexOf(quoteEnd, start);
+                if (end < 0) {
+                    end = rawPost.length();
+                }
 
                 // reset the cursor for the next loop
                 quoteCursor = end;
@@ -243,7 +248,7 @@ public final class FourChanCommentParser extends CommentParser {
 
                 // reuse the start variable to find the start of stringToSpan
                 start = postWithoutHtml.indexOf(stringToSpan);
-                while (start >= 0) {
+                while (start >= 0 && !stringToSpan.isEmpty()) {
 
                     // reuse end to be the end of stringToSpan within the text already in the spannable
                     end = start + strlen;
@@ -267,6 +272,9 @@ public final class FourChanCommentParser extends CommentParser {
 
                 // set end to be the start of quoteEnd
                 end = rawPost.indexOf(replyEnd, start);
+                if (end < 0) {
+                    end = rawPost.length();
+                }
 
                 // reset the cursor for the next loop
                 replyCursor = end;
@@ -280,7 +288,7 @@ public final class FourChanCommentParser extends CommentParser {
                 // reuse the start variable to find the start of stringToSpan
                 start = postWithoutHtml.indexOf(stringToSpan);
 
-                while (start >= 0) {
+                while (start >= 0 && !stringToSpan.isEmpty()) {
                     // reuse end to be the end of stringToSpan within the text already in the spannable
                     end = start + strlen;
                     if (end > span.length()) {
@@ -325,6 +333,9 @@ public final class FourChanCommentParser extends CommentParser {
                 if (end < 0) {
                     end = rawPost.indexOf(codeEnd2, start);
                 }
+                if (end < 0) {
+                    end = rawPost.length();
+                }
 
                 codeCursor = end;
 
@@ -332,7 +343,7 @@ public final class FourChanCommentParser extends CommentParser {
                 stringToSpan = rawPost.substring(start, end);
                 start = postWithoutHtml.indexOf(stringToSpan.replace("<br>", "\n").trim());
 
-                while (start >= 0) {
+                while (start >= 0 && !stringToSpan.isEmpty()) {
                     end = start + strlen;
                     if (end > span.length()) {
                         end = span.length();
@@ -350,13 +361,16 @@ public final class FourChanCommentParser extends CommentParser {
 
                     start = spoilerCursor;
                     end = rawPost.indexOf(spoilerEnd, start);
+                    if (end < 0) {
+                        end = rawPost.length();
+                    }
 
-                    codeCursor = end;
+                    spoilerCursor = end;
                     strlen = end - start;
                     stringToSpan = rawPost.substring(start, end);
                     start = postWithoutHtml.indexOf(stringToSpan);
 
-                    while (start >= 0) {
+                    while (start >= 0 && !stringToSpan.isEmpty()) {
                         end = start + strlen;
                         if (end > span.length()) {
                             end = span.length();
