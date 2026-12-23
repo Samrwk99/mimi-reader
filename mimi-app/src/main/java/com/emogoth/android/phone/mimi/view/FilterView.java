@@ -278,12 +278,26 @@ public class FilterView extends LinearLayout implements View.OnClickListener {
                 .compose(DatabaseUtils.applySingleSchedulers())
                 .subscribe(success -> {
                     if (success == null || !success) {
-                        showSaveFailed();
+                        explainSaveFailed(filter.getName());
                         Log.e(LOG_TAG, "Failed to save filter");
                     } else if (buttonClickListener != null) {
                         buttonClickListener.onSaveClicked(saveButton);
                     }
                 });
+    }
+
+    /** Two filters can't share a name, even on different boards. */
+    private void explainSaveFailed(String filterName) {
+        addFilterSubscription = FilterTableConnection.fetchFiltersByName(filterName)
+                .compose(DatabaseUtils.applySingleSchedulers())
+                .subscribe(filters -> {
+                    if (filters.isEmpty()) {
+                        showSaveFailed();
+                    } else {
+                        Toast.makeText(getContext(), getContext().getString(R.string.filter_name_taken,
+                                filterName, filters.get(0).getBoardName()), Toast.LENGTH_LONG).show();
+                    }
+                }, throwable -> showSaveFailed());
     }
 
     public interface ButtonClickListener {

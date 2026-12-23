@@ -534,6 +534,7 @@
     <string name="filter_already_exists">Filter already exists</string>
     <string name="overwite_filter_question">Overwrite filter?</string>
     <string name="failed_to_save_filter">Failed to save filter</string>
+    <string name="filter_name_taken">You already have a filter called \"%1$s\" on /%2$s/. Pick another name.</string>
     <string name="edit_filters">Edit Filters</string>
     <string name="error_loading_boards">Error loading boards</string>
     <string name="board_not_found">There is no board called /%s/</string>
