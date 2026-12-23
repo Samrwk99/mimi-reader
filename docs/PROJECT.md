@@ -28,8 +28,8 @@ existing missing/blocked-handler error handling. No support response is promised
 | [Eli Connelly (@econnelly)](https://github.com/econnelly) | Original application author. |
 | [@MimiReader](https://github.com/MimiReader) | Eli's historical GitHub account, associated with inherited commits. |
 | [@Blatzar](https://github.com/Blatzar) | Immediate upstream fork; contributed centered replies. |
-| [@jagumiel](https://github.com/jagumiel) | Current fork maintenance and modernization. |
-| [@Samrwk99](https://github.com/Samrwk99) | Fork of jagumiel's repository; contributed faster saving, reliable batch downloads, performance work and bug fixes. |
+| [@jagumiel](https://github.com/jagumiel) | Inherited fork, maintenance and modernization. |
+| [@Samrwk99](https://github.com/Samrwk99) | Current fork with improved media playback, downloading and performance. |
 | [@maestro12](https://github.com/maestro12) | Current GitHub fork-network source, not proof of original application authorship. |
 
 The current GitHub fork chain is `jagumiel → Blatzar → maestro12`. Repository
