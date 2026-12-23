@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.emogoth.android.phone.mimi.R
+import com.emogoth.android.phone.mimi.util.isFileGone
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 import com.github.barteksc.pdfviewer.PDFView
 import com.github.barteksc.pdfviewer.util.FitPolicy
@@ -30,15 +31,15 @@ open class PdfPage(context: Context, private val model: GalleryViewModel) : Gall
     private var hostResumed = (context as? LifecycleOwner)?.lifecycle?.currentState
         ?.isAtLeast(Lifecycle.State.RESUMED) ?: true
     private val retryButton = Button(context).apply { tag = "pdf-retry"; setText(R.string.retry) }
+    private val errorText = TextView(context).apply {
+        tag = "pdf-error-text"
+        gravity = Gravity.CENTER
+    }
     private val errorView = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         visibility = View.GONE
-        addView(TextView(context).apply {
-            tag = "pdf-error-text"
-            setText(R.string.pdf_load_failed)
-            gravity = Gravity.CENTER
-        })
+        addView(errorText)
         addView(retryButton)
     }
 
@@ -131,6 +132,9 @@ open class PdfPage(context: Context, private val model: GalleryViewModel) : Gall
         stopRenderer()
         failed = true
         view.visibility = View.GONE
+        val gone = t.isFileGone()
+        errorText.setText(if (gone) R.string.gallery_file_gone else R.string.pdf_load_failed)
+        retryButton.visibility = if (gone) View.GONE else View.VISIBLE
         errorView.visibility = View.VISIBLE
         Log.w(LOG_TAG, "PDF could not be rendered", t)
     }

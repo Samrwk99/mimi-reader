@@ -26,6 +26,7 @@ import com.emogoth.android.phone.mimi.fragment.MimiFragmentBase
 import com.emogoth.android.phone.mimi.fragment.PostItemsListFragment
 import com.emogoth.android.phone.mimi.interfaces.*
 import com.emogoth.android.phone.mimi.util.Extras
+import com.emogoth.android.phone.mimi.util.OpenThreads
 import com.emogoth.android.phone.mimi.util.Pages
 import com.emogoth.android.phone.mimi.util.RxUtil
 import com.google.android.material.snackbar.Snackbar
@@ -109,6 +110,8 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             tabItems = null
             tabPagerAdapter = TabPagerAdapter(this)
         }
+        updateOpenTabs()
+        OpenThreads.forgetClosed()
         supportFragmentManager.registerFragmentLifecycleCallbacks(fragmentLifecycleCallbacks, false)
         tabs_pager.setAdapter(tabPagerAdapter)
         tabs_pager.registerOnPageChangeCallback(pageChangeCallback)
@@ -151,6 +154,9 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
         tabLayoutMediator = null
         tabs_pager.unregisterOnPageChangeCallback(pageChangeCallback)
         supportFragmentManager.unregisterFragmentLifecycleCallbacks(fragmentLifecycleCallbacks)
+        if (isFinishing) {
+            OpenThreads.setTabs(emptyList())
+        }
         super.onDestroy()
     }
 
@@ -322,6 +328,13 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             RefreshScheduler2.removeThread(evicted.bundle?.getString(Extras.EXTRAS_BOARD_NAME).orEmpty(), evicted.id)
             Snackbar.make(tabs_pager, R.string.tab_limit_reached, Snackbar.LENGTH_LONG).show()
         }
+        updateOpenTabs()
+    }
+
+    private fun updateOpenTabs() {
+        OpenThreads.setTabs(tabPagerAdapter?.items.orEmpty()
+                .filter { it.tabType == TabPagerAdapter.TabType.THREAD }
+                .map { it.id })
     }
 
     private fun createTabView(threadId: Long, boardName: String): View {
@@ -406,17 +419,9 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             }
             if (newPos >= 0) {
                 Log.d(LOG_TAG, "Removing tab: position=$pos")
-                val sub = HistoryTableConnection.fetchPost(name, id)
-                        .compose(DatabaseUtils.applySingleSchedulers())
-                        .subscribe({
-                            RefreshScheduler2.removeThread(name, id)
-//                            if (it.watched) {
-//                                RefreshScheduler.getInstance().removeThread(name, id)
-//                            }
-                        }, {
-                            Log.e(LOG_TAG, "Caught exception", it)
-                        })
+                RefreshScheduler2.removeThread(name, id)
                 tabPagerAdapter?.removeItemAtIndex(pos)
+                updateOpenTabs()
                 tabs_pager.setCurrentItem(newPos, false)
                 if (showSnackbar) {
                     Snackbar.make(tabs_pager, R.string.closing_tab, Snackbar.LENGTH_SHORT).show()

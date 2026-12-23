@@ -82,6 +82,7 @@ import com.emogoth.android.phone.mimi.util.GalleryScrollReceiver;
 import com.emogoth.android.phone.mimi.util.LayoutType;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.NetworkErrorMessage;
+import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.emogoth.android.phone.mimi.viewmodel.ThreadViewModel;
 import com.emogoth.android.phone.mimi.widget.MimiRecyclerView;
@@ -233,6 +234,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             }
 
         }
+        OpenThreads.opened(threadId);
 
 //        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
 //        prefs.edit().remove(RefreshJobService.NOTIFICATIONS_KEY_THREAD_SIZE + "." + threadId).apply();
@@ -1328,6 +1330,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             RefreshScheduler2.removeThread(boardName, threadId);
 //            RefreshScheduler.getInstance().removeThread(boardName, threadId);
         }
+        OpenThreads.closed(threadId, isRemoving() || requireActivity().isFinishing());
 
         if (threadListAdapter != null) {
             threadListAdapter.setOnFilterUpdateCallback(null);

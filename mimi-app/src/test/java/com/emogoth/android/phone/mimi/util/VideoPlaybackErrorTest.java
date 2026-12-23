@@ -11,7 +11,15 @@ public class VideoPlaybackErrorTest {
         assertEquals(VideoPlaybackError.Kind.UNSUPPORTED_FORMAT,
                 VideoPlaybackError.classify("ERROR_CODE_DECODING_FORMAT_UNSUPPORTED"));
         assertEquals(VideoPlaybackError.Kind.UNSUPPORTED_FORMAT,
+                VideoPlaybackError.classify("ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES"));
+    }
+
+    @Test
+    public void decoderProblemsThatMayPassAreNotCalledUnsupported() {
+        assertEquals(VideoPlaybackError.Kind.GENERIC,
                 VideoPlaybackError.classify("ERROR_CODE_DECODER_INIT_FAILED"));
+        assertEquals(VideoPlaybackError.Kind.GENERIC,
+                VideoPlaybackError.classify("ERROR_CODE_DECODING_RESOURCES_RECLAIMED"));
     }
 
     @Test

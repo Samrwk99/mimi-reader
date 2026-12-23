@@ -66,6 +66,7 @@ import com.emogoth.android.phone.mimi.util.MimiPrefs;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.MediaContract;
 import com.emogoth.android.phone.mimi.util.MediaThumbnail;
+import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.emogoth.android.phone.mimi.view.GridItemImageView;
 import com.google.android.material.snackbar.Snackbar;
 import com.mimireader.chanlib.models.ChanPost;
@@ -534,6 +535,7 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                         .subscribe(saved -> {
                             if (watched) {
                                 RefreshScheduler2.removeThread(boardName, threadId);
+                                OpenThreads.forgetIfClosed(threadId);
                             } else {
                                 RefreshScheduler2.addThread(boardName, threadId);
                             }

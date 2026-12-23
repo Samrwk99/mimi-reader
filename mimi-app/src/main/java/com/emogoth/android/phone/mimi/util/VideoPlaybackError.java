@@ -26,7 +26,8 @@ public final class VideoPlaybackError {
                 || code.contains("READ_POSITION_OUT_OF_RANGE") || code.contains("IO_BAD_HTTP_STATUS")) {
             return Kind.CORRUPT_OR_INCOMPLETE;
         }
-        if (code.contains("UNSUPPORTED") || code.contains("DECODER_INIT")) {
+        // A decoder that failed to start may just have been busy, so that isn't counted here.
+        if (code.contains("UNSUPPORTED") || code.contains("EXCEEDS_CAPABILITIES")) {
             return Kind.UNSUPPORTED_FORMAT;
         }
         return Kind.GENERIC;

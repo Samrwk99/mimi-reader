@@ -11,7 +11,10 @@ import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.util.*
 import com.mimireader.chanlib.models.ChanPost
 import com.mimireader.chanlib.models.ChanThread
+import com.mimireader.chanlib.models.ErrorChanThread
+import io.reactivex.Maybe
 import io.reactivex.Single
+import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.schedulers.Schedulers
 import java.io.File
 
@@ -70,7 +73,10 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
 
     var selectedItemIds: LongArray = LongArray(0)
     private var id: String = ""
-    private val galleryItems: List<GalleryItem> = ArrayList()
+    private val galleryItems = ArrayList<GalleryItem>()
+
+    /** How many posts the saved copy had, until the check for newer ones has gone through. */
+    private var uncheckedPostCount = -1
 
     private val dataSource = GalleryDataSource()
     private val baseFilePath = File(MimiUtil.getInstance().cacheDir, "/$DOWNLOAD_DIR")
@@ -96,23 +102,11 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
             baseFilePath.mkdirs()
         }
         for (post in items) {
-            downloadItems.add(
-                    DownloadItem(
-                            post.id,
-                            post.downloadUrl,
-                            post.thumbnailUrl,
-                            post.width,
-                            post.height,
-                            File(MimiUtil.getInstance().cacheDir, "/$DOWNLOAD_DIR/${post.remoteFileName}"),
-                            post.originalFileName,
-                            post.size.toLong()
-                    ))
+            downloadItems.add(toDownloadItem(post))
         }
 
-        if (galleryItems is ArrayList) {
-            galleryItems.clear()
-            galleryItems.addAll(items)
-        }
+        galleryItems.clear()
+        galleryItems.addAll(items)
 
         Log.d(TAG, "Starting gallery image download manager")
         val initialPosition = when {
@@ -128,6 +122,19 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
         )
         id = newId
         downloadManager?.start()
+    }
+
+    private fun toDownloadItem(post: GalleryItem): DownloadItem {
+        return DownloadItem(
+                post.id,
+                post.downloadUrl,
+                post.thumbnailUrl,
+                post.width,
+                post.height,
+                File(baseFilePath, post.remoteFileName),
+                post.originalFileName,
+                post.size.toLong()
+        )
     }
 
     fun addDownloadListener(id: Long, listener: DownloadListener): DownloadItem {
@@ -199,9 +206,7 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
         super.onCleared()
         downloadManager?.destroy()
 
-        if (galleryItems is ArrayList) {
-            galleryItems.clear()
-        }
+        galleryItems.clear()
 
         if (!keepFiles) {
             // Keep recent files so reopening media doesn't download it all again.
@@ -237,10 +242,19 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
 
     fun fetchThread(): Single<List<GalleryItem>> {
         return when (galleryItems.size) {
-            0 -> dataSource.fetchThread(boardName, threadId, 0)
+            0 -> dataSource.savedThread(boardName, threadId)
+                    .onErrorReturnItem(ChanThread.empty())
+                    .flatMap { saved ->
+                        if (canOpen(getPostsWithImages(saved.posts))) {
+                            uncheckedPostCount = saved.posts.size
+                            Single.just(saved)
+                        } else {
+                            dataSource.fetchThread(boardName, threadId, 0)
+                        }
+                    }
                     .doOnSuccess { update(it) }
-                    .map { galleryItems }
-            else -> Single.just(galleryItems).observeOn(Schedulers.io())
+                    .map { galleryItems as List<GalleryItem> }
+            else -> Single.just(galleryItems as List<GalleryItem>).observeOn(Schedulers.io())
         }
                 .doAfterSuccess {
                     for (selectedItemId in selectedItemIds) {
@@ -251,6 +265,53 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
                         }
                     }
                 }
+    }
+
+    /** False when the file to start on isn't in the saved copy yet. */
+    private fun canOpen(saved: List<GalleryItem>): Boolean {
+        return saved.isNotEmpty() && position < saved.size && (postId <= 0 || saved.any { it.id == postId })
+    }
+
+    /**
+     * After opening from the saved copy, asks the site for newer posts and adds their files to the
+     * end. Emits on the main thread, and only when something changed. When the site can't be
+     * reached the saved copy simply stays.
+     */
+    fun checkForNewItems(): Maybe<GalleryChanges> {
+        if (uncheckedPostCount < 0) {
+            return Maybe.empty()
+        }
+        return dataSource.fetchThread(boardName, threadId, uncheckedPostCount)
+                .subscribeOn(Schedulers.io())
+                .filter { it !is ErrorChanThread }
+                .map { getPostsWithImages(it.posts) }
+                .observeOn(AndroidSchedulers.mainThread())
+                .map { latest ->
+                    uncheckedPostCount = -1
+                    addLatest(latest)
+                }
+                .filter { it.moved.isNotEmpty() || it.added > 0 }
+    }
+
+    private fun addLatest(latest: List<GalleryItem>): GalleryChanges {
+        // The files have a new address when the thread has moved to an archive since it was saved.
+        val latestById = latest.associateBy { it.id }
+        val moved = ArrayList<Int>()
+        for (i in galleryItems.indices) {
+            val current = latestById[galleryItems[i].id] ?: continue
+            if (current.downloadUrl != galleryItems[i].downloadUrl) {
+                galleryItems[i] = current
+                if (!File(baseFilePath, current.remoteFileName).exists()) {
+                    moved.add(i)
+                }
+            }
+        }
+
+        val shownIds = galleryItems.mapTo(HashSet()) { it.id }
+        val added = latest.filter { it.id !in shownIds }
+        galleryItems.addAll(added)
+        downloadManager?.update((moved.map { galleryItems[it] } + added).map { toDownloadItem(it) })
+        return GalleryChanges(moved, added.size)
     }
 
     fun fetchPosts(): Single<List<ChanPost>> {
@@ -284,6 +345,9 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
         return galleryItems
     }
 }
+
+/** Positions of files that have a new address, and how many files were added to the end. */
+class GalleryChanges(val moved: List<Int>, val added: Int)
 
 data class GalleryItem(val id: Long, val thumbnailUrl: String, val downloadUrl: String, val size: Int, val width: Int, val height: Int, val boardName: String, val ext: String, val remoteFileName: String, val originalFileName: String) {
     companion object {

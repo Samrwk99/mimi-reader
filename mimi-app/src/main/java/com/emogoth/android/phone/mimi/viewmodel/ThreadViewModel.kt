@@ -50,7 +50,7 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
 
     fun fetchThread(force: Boolean = true): Single<ChanThread> {
         val size = if (force) 0 else thread.posts.size
-        return dataSource.fetchThread(boardName, threadId, size)
+        return dataSource.fetchThread(boardName, threadId, size, opened = true)
                 .flatMap { chanThread ->
                     // Only screens load threads through here, so this is when it was last opened.
                     HistoryTableConnection.setLastAccess(boardName, threadId)

@@ -78,6 +78,7 @@ class GalleryActivity2 : AppCompatActivity() {
     }
 
     private var threadDisposable: Disposable? = null
+    private var newItemsDisposable: Disposable? = null
     private var menu: Menu? = null
     private var actionMode: ActionMode? = null
 
@@ -145,7 +146,16 @@ class GalleryActivity2 : AppCompatActivity() {
                             showPager(galleryItems, position, savedInstanceState != null, vm.fullScreen)
                         }
                     }
+                    checkForNewItems()
                 }
+    }
+
+    private fun checkForNewItems() {
+        newItemsDisposable = viewModel.checkForNewItems()
+                .subscribe({ changes ->
+                    galleryPager?.onItemsChanged(changes)
+                    galleryGrid?.onItemsChanged(changes)
+                }, { Log.w(LOG_TAG, "Could not check for new posts", it) })
     }
 
     private fun showPager(galleryItems: List<GalleryItem>, position: Int, savedState: Boolean, fullScreen: Boolean = false) {
@@ -660,6 +670,7 @@ class GalleryActivity2 : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         threadDisposable?.dispose()
+        newItemsDisposable?.dispose()
         galleryPager?.release()
     }
 

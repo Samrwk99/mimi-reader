@@ -5,14 +5,18 @@ import android.app.Activity
 import android.content.Context
 import android.util.Log
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import com.emogoth.android.phone.mimi.BuildConfig
+import com.emogoth.android.phone.mimi.R
+import com.emogoth.android.phone.mimi.databinding.ViewGalleryVideoErrorBinding
 import com.emogoth.android.phone.mimi.util.DownloadItem
 import com.emogoth.android.phone.mimi.util.DownloadListener
 import com.emogoth.android.phone.mimi.util.MimiPrefs
+import com.emogoth.android.phone.mimi.util.isFileGone
 import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 import java.io.File
@@ -29,6 +33,14 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
     protected var downloadComplete = false
     protected var pageSelected = false
     protected var loaded = false
+    protected var downloadError: Throwable? = null
+        private set
+
+    /** This file can never be shown, so the slideshow should move on. */
+    var cannotShow = false
+        private set
+
+    private var errorBinding: ViewGalleryVideoErrorBinding? = null
 
     private var eventListener: ((GalleryPageEvent) -> Unit)? = null
 
@@ -74,7 +86,10 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
             addView(progressView)
         }
 
-        if (downloadComplete && !loaded) {
+        val error = downloadError
+        if (error != null) {
+            onError(error)
+        } else if (downloadComplete && !loaded) {
             onComplete()
         }
     }
@@ -97,6 +112,7 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         eventListener = listener
         retryCount = 0
         loaded = false
+        clearError()
         onViewBind()
         if (downloadItem.id != item.id) {
             // This page is being reused: stop hearing about the previous item's download.
@@ -124,6 +140,38 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         eventListener?.invoke(GalleryPageEvent.PLAYBACK_COMPLETED)
     }
 
+    protected fun notifyNeedsRetry() {
+        eventListener?.invoke(GalleryPageEvent.NEEDS_RETRY)
+    }
+
+    protected fun notifyCannotShow() {
+        cannotShow = true
+        eventListener?.invoke(GalleryPageEvent.CANNOT_SHOW)
+    }
+
+    /** Says why the page is empty, with a Retry button unless the file is gone for good. */
+    protected fun showLoadError() {
+        val gone = downloadError?.isFileGone() == true
+        val binding = errorBinding ?: ViewGalleryVideoErrorBinding.inflate(LayoutInflater.from(context), this, false).also {
+            it.videoExternalButton.visibility = View.GONE
+            it.videoRetryButton.setOnClickListener {
+                downloadItem.file.delete()
+                retryDownload(byUser = true)
+            }
+            addView(it.root)
+            errorBinding = it
+        }
+        binding.videoErrorMessage.setText(if (gone) R.string.gallery_file_gone else R.string.gallery_file_not_loaded)
+        binding.videoRetryButton.visibility = if (gone) View.GONE else View.VISIBLE
+        binding.root.visibility = View.VISIBLE
+    }
+
+    private fun clearError() {
+        downloadError = null
+        cannotShow = false
+        errorBinding?.root?.visibility = View.GONE
+    }
+
     protected fun addMainChildView(child: View, closeGalleryOnClick: Boolean = true) {
         if (progressView != null) {
             val v = progressView
@@ -148,9 +196,13 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         childView = child
     }
 
-    protected fun retryDownload(): Boolean {
+    protected fun retryDownload(byUser: Boolean = false): Boolean {
+        if (byUser) {
+            retryCount = 0
+        }
         if (retryCount < MAX_RETRIES) {
             retryCount++
+            clearError()
             downloadComplete = false
             loaded = false
             progress = 0
@@ -172,7 +224,9 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
             Log.d("GalleryPage", "onComplete called: ${downloadItem.file.absolutePath}")
         }
 
-        if (!downloadItem.file.exists()) {
+        if (downloadItem.file.exists()) {
+            clearError()
+        } else if (downloadError == null) {
             Log.w("GalleryPage", "onComplete called, but file does not exist: ${downloadItem.file.absolutePath}")
             Log.w("ImagePage", "onComplete called, but file does not exist: \n" +
                     "${downloadItem.file.absolutePath} \n" +
@@ -193,10 +247,14 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
     }
 
     override fun onError(t: Throwable) {
+        downloadError = t
         downloadComplete = true
         progressView?.visibility = View.GONE
         childView?.visibility = View.VISIBLE
         Log.e(LOG_TAG, "Error downloading file", t)
+        if (t.isFileGone()) {
+            notifyCannotShow()
+        }
     }
 
     abstract fun onViewBind()
@@ -228,5 +286,11 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
 
 enum class GalleryPageEvent {
     CONTENT_READY,
-    PLAYBACK_COMPLETED
+    PLAYBACK_COMPLETED,
+
+    /** Gone from the server, or a format this phone can't play. */
+    CANNOT_SHOW,
+
+    /** Failed, but trying again might work. */
+    NEEDS_RETRY
 }

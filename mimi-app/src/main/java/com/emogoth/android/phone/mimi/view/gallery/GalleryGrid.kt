@@ -15,6 +15,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.util.MimiUtil
 import com.emogoth.android.phone.mimi.util.MediaThumbnail
+import com.emogoth.android.phone.mimi.viewmodel.GalleryChanges
 import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import java.util.*
 import kotlin.collections.ArrayList
@@ -73,6 +74,15 @@ class GalleryGrid @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val rows = if (landscape) 3 else 2
         grid.layoutManager = GridLayoutManager(context, rows)
         addView(grid)
+    }
+
+    /** Call after files were added to the end of the list, or got a new address. */
+    fun onItemsChanged(changes: GalleryChanges) {
+        val adapter = adapter ?: return
+        changes.moved.forEach { adapter.notifyItemChanged(it) }
+        if (changes.added > 0) {
+            adapter.notifyItemRangeInserted(adapter.itemCount - changes.added, changes.added)
+        }
     }
 
     fun selectItems(all: Boolean) {

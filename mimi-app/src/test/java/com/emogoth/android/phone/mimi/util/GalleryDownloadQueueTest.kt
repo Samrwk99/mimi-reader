@@ -93,6 +93,25 @@ class GalleryDownloadQueueTest {
     }
 
     @Test
+    fun filesFoundLaterGoToTheEndAndMovedFilesKeepTheirPlace() {
+        val all = items(5)
+        val queue = GalleryDownloadQueue(all.take(4), 2, 1)
+        assertEquals(listOf(1L, 2L), queue.takeAvailable(true, emptySet()).map { it.id })
+
+        queue.put(all[4])
+        val moved = all[1].copy(url = "https://archive.test/1")
+        queue.put(moved)
+
+        assertEquals("starts again from its new address", moved, queue.takeAvailable(true, emptySet()).single())
+        queue.finished(1L)
+        queue.finished(2L)
+        assertEquals(listOf(0L, 3L), queue.takeAvailable(true, emptySet()).map { it.id })
+        queue.prioritize(4)
+        queue.finished(3L)
+        assertEquals("the new file is last", 4L, queue.takeAvailable(true, emptySet()).first().id)
+    }
+
+    @Test
     fun trimmingTheCacheKeepsTheMostRecentlyUsedFiles() {
         val directory = java.nio.file.Files.createTempDirectory("mimi-cache-").toFile()
         val now = System.currentTimeMillis()

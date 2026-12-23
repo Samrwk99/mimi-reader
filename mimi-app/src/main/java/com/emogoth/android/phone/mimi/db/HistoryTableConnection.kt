@@ -140,6 +140,27 @@ object HistoryTableConnection {
         }
     }
 
+    /** Drops everything except bookmarks and the threads that are open. */
+    @JvmStatic
+    fun forgetClosedThreads(openThreadIds: Set<Long>): Single<Boolean> = forget { it !in openThreadIds }
+
+    /** Drops a thread and its saved posts, unless it is bookmarked. */
+    fun forgetThread(threadId: Long): Single<Boolean> = forget { it == threadId }
+
+    private fun forget(select: (Long) -> Boolean): Single<Boolean> {
+        return DatabaseUtils.singleOnIo {
+            val historyDao = getInstance()?.history() ?: return@singleOnIo false
+            val threadIds = historyDao.getThreadIds(false).filter(select)
+            threadIds.chunked(500).forEach { historyDao.removeUnwatched(it) }
+            removePosts(threadIds)
+            true
+        }
+    }
+
+    fun isSaved(boardName: String, threadId: Long): Single<Boolean> {
+        return DatabaseUtils.singleOnIo { getInstance()?.history()?.isSaved(boardName, threadId) ?: false }
+    }
+
     private fun removePosts(threadIds: List<Long>) {
         val database = getInstance() ?: return
         // SQLite limits how many values one query can take.

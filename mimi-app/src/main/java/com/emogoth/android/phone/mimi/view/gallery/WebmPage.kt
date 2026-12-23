@@ -14,6 +14,7 @@ import com.emogoth.android.phone.mimi.databinding.ViewGalleryVideoErrorBinding
 import com.emogoth.android.phone.mimi.db.DatabaseUtils
 import com.emogoth.android.phone.mimi.util.MediaPlayerHelper
 import com.emogoth.android.phone.mimi.util.VideoPlaybackError
+import com.emogoth.android.phone.mimi.util.isFileGone
 import com.bumptech.glide.Glide
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 import io.reactivex.Flowable
@@ -112,7 +113,9 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
     }
 
     private fun updateVideoPlaybackState() {
-        if (downloadComplete && pageSelected && !hostPaused) {
+        if (pageSelected && downloadError != null) {
+            showDownloadError()
+        } else if (downloadComplete && pageSelected && !hostPaused) {
             controlView.setAudioLock(!viewModel.audioState.muted, false)
             controlView.setMuted(viewModel.audioState.muted, false)
 
@@ -147,22 +150,31 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             if (downloadItem.file.exists() && !downloadItem.file.delete()) {
                 Log.w(LOG_TAG, "Could not remove invalid cached video: ${downloadItem.file.absolutePath}")
             }
-            if (!retryDownload()) {
-                showPlaybackError(R.string.video_download_error, false, true)
-            }
+            retryDownload(byUser = true)
         } else if (downloadItem.file.exists() && downloadItem.file.length() > 0L) {
             updateVideoPlaybackState()
-        } else if (!retryDownload()) {
-            showPlaybackError(R.string.video_download_error, false, true)
+        } else {
+            retryDownload(byUser = true)
         }
     }
 
-    private fun showPlaybackError(messageRes: Int, canOpenExternally: Boolean, requiresDownload: Boolean = false) {
-        player?.pause()
+    private fun showDownloadError() {
+        val gone = downloadError?.isFileGone() == true
+        showPlaybackError(if (gone) R.string.gallery_file_gone else R.string.video_download_error,
+                canOpenExternally = false, requiresDownload = true, canRetry = !gone)
+    }
+
+    private fun showPlaybackError(messageRes: Int, canOpenExternally: Boolean, requiresDownload: Boolean = false,
+                                  canRetry: Boolean = true) {
+        // A page loading ahead must not pause the video being watched.
+        if (player?.ownsVideo(downloadItem.file.toUri(), videoView) == true) {
+            player.pause()
+        }
         videoView.keepScreenOn = false
         showPreviewView()
         retryRequiresDownload = requiresDownload
         errorBinding.videoErrorMessage.setText(messageRes)
+        errorBinding.videoRetryButton.visibility = if (canRetry) View.VISIBLE else View.GONE
         errorBinding.videoExternalButton.visibility = if (canOpenExternally) View.VISIBLE else View.GONE
         errorBinding.root.visibility = View.VISIBLE
     }
@@ -300,12 +312,21 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             VideoPlaybackError.Kind.GENERIC -> R.string.video_error_generic
         }
         val requiresDownload = kind == VideoPlaybackError.Kind.CORRUPT_OR_INCOMPLETE
-        videoView.post { showPlaybackError(message, downloadItem.file.exists(), requiresDownload) }
+        val unsupported = kind == VideoPlaybackError.Kind.UNSUPPORTED_FORMAT
+        val failedItem = downloadItem
+        videoView.post {
+            if (downloadItem === failedItem) {
+                showPlaybackError(message, failedItem.file.exists(), requiresDownload, canRetry = !unsupported)
+            }
+        }
+        if (unsupported) {
+            notifyCannotShow()
+        }
     }
 
     override fun onError(t: Throwable) {
         super.onError(t)
-        videoView.post { showPlaybackError(R.string.video_download_error, false, true) }
+        showDownloadError()
     }
 
     override fun onVideoSizeChanged(width: Int, height: Int, unappliedRotationDegrees: Int, pixelWidthHeightRatio: Float) {

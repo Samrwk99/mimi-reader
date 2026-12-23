@@ -154,6 +154,8 @@ public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHold
                     }, throwable -> Log.e(LOG_TAG, "Something went wrong while removing history", throwable));
         });
 
+        // History is sorted by when each thread was opened, so only bookmarks can be moved.
+        viewHolder.dragHandle.setVisibility(historyItem.getWatched() ? View.VISIBLE : View.GONE);
         viewHolder.dragHandle.setOnTouchListener((view, motionEvent) -> {
             if (clickListener != null) {
                 if (MotionEventCompat.getActionMasked(motionEvent) ==

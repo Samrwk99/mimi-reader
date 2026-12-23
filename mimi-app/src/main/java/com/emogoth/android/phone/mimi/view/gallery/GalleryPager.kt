@@ -22,6 +22,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.databinding.ViewGalleryPagerBinding
 import com.emogoth.android.phone.mimi.util.*
+import com.emogoth.android.phone.mimi.viewmodel.GalleryChanges
 import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 
@@ -327,6 +328,25 @@ class GalleryPager @JvmOverloads constructor(
             } else {
                 null
             }
+        }
+    }
+
+    /** Call after files were added to the end of the list, or got a new address. */
+    fun onItemsChanged(changes: GalleryChanges) {
+        val adapter = adapter ?: return
+        for (position in changes.moved) {
+            contentReadyPositions.remove(position)
+            // The payload keeps the same page instead of fading in a second one.
+            adapter.notifyItemChanged(position, changes)
+        }
+        if (changes.added > 0) {
+            adapter.notifyItemRangeInserted(adapter.itemCount - changes.added, changes.added)
+            if (!actionBar?.subtitle.isNullOrEmpty()) {
+                actionBar?.subtitle = "${pagerPosition + 1} / ${adapter.itemCount}"
+            }
+            // The slideshow may have been waiting on what used to be the last file.
+            autoplayController.onPageSelected(pagerPosition, adapter.itemCount)
+            scheduleImageAutoplay(pagerPosition)
         }
     }
 

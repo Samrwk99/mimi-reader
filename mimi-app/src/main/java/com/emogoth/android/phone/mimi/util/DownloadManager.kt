@@ -26,13 +26,13 @@ import kotlin.math.abs
  *
  * @param concurrentDownloads the number of downloads to start
  * @property client the okhttp client to use for the downloads
- * @property downloadItems the list of items to download
+ * @param downloadItems the list of items to download
  * @property app (optional) app context to determine if wifi is connected. If the context is non-null, wifi connectivity is used
  * @constructor Creates an empty group.
  */
 class DownloadManager(
     private val client: OkHttpClient,
-    private val downloadItems: List<DownloadItem>,
+    downloadItems: List<DownloadItem>,
     concurrentDownloads: Int,
     private val app: Context? = null,
     initialPosition: Int = 0
@@ -49,7 +49,7 @@ class DownloadManager(
     }
 
     private val stateLock = Any()
-    private val itemById = downloadItems.associateBy { it.id }
+    private val itemById = ConcurrentHashMap(downloadItems.associateBy { it.id })
     private val queue = GalleryDownloadQueue(downloadItems, concurrentDownloads, initialPosition)
     private val subscriberMap = ConcurrentHashMap<Long, Subscription>()
     private val callbackMap = ConcurrentHashMap<Long, DownloadListener>()
@@ -76,6 +76,25 @@ class DownloadManager(
             queue.prioritize(position).mapNotNull { subscriberMap.remove(it) }
         }
         abandoned.forEach { it.cancel() }
+        drainQueue()
+    }
+
+    /** Adds new files to the end. A file that is already in the list gets its new address. */
+    fun update(items: List<DownloadItem>) {
+        val outdated = synchronized(stateLock) {
+            if (destroyed) {
+                return
+            }
+            items.mapNotNull { item ->
+                itemById[item.id] = item
+                goneFiles.remove(item.id)
+                autoRetries.remove(item.id)
+                waitingToRetry.remove(item.id)
+                queue.put(item)
+                subscriberMap.remove(item.id)
+            }
+        }
+        outdated.forEach { it.cancel() }
         drainQueue()
     }
 
@@ -299,14 +318,22 @@ internal class GalleryDownloadQueue(
     }
 
     private val maxConcurrent = concurrentDownloads.coerceAtLeast(0)
-    private val positions = downloadItems.mapIndexed { index, item -> item.id to index }.toMap()
-    private val itemsById = downloadItems.associateBy { it.id }
+    private val positions = downloadItems.mapIndexed { index, item -> item.id to index }.toMap(HashMap())
+    private val itemsById = downloadItems.associateByTo(HashMap()) { it.id }
     private val pending = ArrayList(downloadItems.distinctBy { it.id })
     private val active = HashSet<Long>()
     private var focusPosition = normalizedPosition(initialPosition)
 
     init {
         reorderPending()
+    }
+
+    /** Adds [item] to the end, or replaces it where it is, and queues it. */
+    @Synchronized
+    fun put(item: DownloadItem) {
+        positions.getOrPut(item.id) { positions.size }
+        itemsById[item.id] = item
+        requeue(item)
     }
 
     /** Returns the active items that are now out of range; they are pending again. */

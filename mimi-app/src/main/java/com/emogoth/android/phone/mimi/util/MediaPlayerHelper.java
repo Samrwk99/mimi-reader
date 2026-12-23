@@ -5,10 +5,15 @@ import android.net.Uri;
 import android.view.TextureView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.OptIn;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 
 import java.util.ArrayList;
@@ -21,8 +26,11 @@ public class MediaPlayerHelper implements Player.Listener {
     private TextureView currentTextureView;
     private boolean released;
 
+    @OptIn(markerClass = UnstableApi.class)
     public MediaPlayerHelper(Context context) {
-        player = new ExoPlayer.Builder(context).build();
+        // If the phone's first choice of decoder won't start, try its next one.
+        player = new ExoPlayer.Builder(context,
+                new DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build();
         player.setRepeatMode(Player.REPEAT_MODE_ONE);
         player.addListener(this);
     }
@@ -40,7 +48,9 @@ public class MediaPlayerHelper implements Player.Listener {
             currentTextureView = view;
         }
 
-        if (forceReload || !videoUrl.equals(currentVideo)) {
+        // The player goes idle after an error and needs preparing again before it can play.
+        if (forceReload || !videoUrl.equals(currentVideo)
+                || player.getPlaybackState() == Player.STATE_IDLE) {
             currentVideo = videoUrl;
             player.setMediaItem(MediaItem.fromUri(videoUrl));
             player.prepare();
@@ -146,6 +156,18 @@ public class MediaPlayerHelper implements Player.Listener {
     public void onPlayerError(@NonNull PlaybackException error) {
         for (Listener listener : new ArrayList<>(listeners)) {
             listener.onPlaybackError(error);
+        }
+    }
+
+    /** Without this, a video the phone has no decoder for plays as a black screen, not an error. */
+    @Override
+    @OptIn(markerClass = UnstableApi.class)
+    public void onTracksChanged(@NonNull Tracks tracks) {
+        if (tracks.containsType(C.TRACK_TYPE_VIDEO)
+                && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) {
+            player.stop();
+            onPlayerError(new PlaybackException("No decoder for this video", null,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED));
         }
     }
 

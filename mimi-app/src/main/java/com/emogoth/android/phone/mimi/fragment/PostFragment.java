@@ -388,9 +388,11 @@ public class PostFragment extends BottomSheetDialogFragment {
             firstPost.setSub(subject);
             firstPost.setSubject(subject);
             firstPost.setNo(receipt.post);
-            HistoryTableConnection.putHistory(boardName, threadId, firstPost, 1)
-                    .compose(DatabaseUtils.applySingleSchedulers())
-                    .subscribe(ignored -> {}, error -> Log.w(LOG_TAG, "Could not save posted thread locally"));
+            if (MimiUtil.historyEnabled(MimiApplication.getInstance())) {
+                HistoryTableConnection.putHistory(boardName, threadId, firstPost, 1)
+                        .compose(DatabaseUtils.applySingleSchedulers())
+                        .subscribe(ignored -> {}, error -> Log.w(LOG_TAG, "Could not save posted thread locally"));
+            }
         }
         BoardTableConnection.incrementPostCount(boardName)
                 .subscribe(ignored -> {}, error -> Log.w(LOG_TAG, "Could not update local post count"));
