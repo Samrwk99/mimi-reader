@@ -38,7 +38,7 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             }
 
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                Log.d(LOG_TAG, "Surface texture updated")
+                // Called for every video frame, so it does nothing.
             }
 
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -123,9 +123,15 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
             player?.mute(controlView.isMuted())
             player?.playVideo(downloadItem.file.toUri(), videoView, forceReloadOnNextPlayback)
             forceReloadOnNextPlayback = false
+            if (player?.isPlaying == true) {
+                // Already running, so no state change will follow.
+                controlView.paused = false
+                startTimer()
+            }
         } else if (downloadComplete && !pageSelected) {
             Glide.with(preview).clear(preview)
 
+            stopTimer()
             player?.removeListener(this)
             player?.detachVideo(videoView)
             videoView.keepScreenOn = false
@@ -211,12 +217,11 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         controlView.setAudioLock(!viewModel.audioState.muted, false)
-        startTimer()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        videoTimerSubscription?.dispose()
+        stopTimer()
         player?.removeListener(this)
         player?.detachVideo(videoView)
         videoView.keepScreenOn = false
@@ -225,8 +230,16 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
 
     private var videoTimerSubscription: Disposable? = null
 
-    private fun startTimer() {
+    private fun stopTimer() {
         videoTimerSubscription?.dispose()
+        videoTimerSubscription = null
+    }
+
+    /** Moves the progress bar. Runs only while this page's video is playing. */
+    private fun startTimer() {
+        if (videoTimerSubscription != null) {
+            return
+        }
         videoTimerSubscription = Flowable.interval(250, TimeUnit.MILLISECONDS).timeInterval()
                 .compose(DatabaseUtils.applySchedulers())
                 .subscribe({
@@ -251,6 +264,12 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
     override fun onStateChanged(playWhenReady: Boolean, playbackState: Int) {
         Log.d(LOG_TAG, "State changed (playWhenReady: $playWhenReady, state: $playbackState)")
         videoView.keepScreenOn = pageSelected && playWhenReady
+        controlView.paused = !playWhenReady
+        if (pageSelected && playWhenReady && playbackState == Player.STATE_READY) {
+            startTimer()
+        } else {
+            stopTimer()
+        }
         if (pageSelected && playbackState == Player.STATE_ENDED) {
             notifyPlaybackCompleted()
         }
@@ -258,6 +277,7 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
 
     override fun onHostPause() {
         hostPaused = true
+        stopTimer()
         videoView.keepScreenOn = false
         if (player?.ownsVideo(downloadItem.file.toUri(), videoView) == true) {
             player.pause()

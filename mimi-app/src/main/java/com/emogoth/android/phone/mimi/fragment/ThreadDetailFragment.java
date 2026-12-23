@@ -62,6 +62,7 @@ import com.emogoth.android.phone.mimi.activity.TabsActivity;
 import com.emogoth.android.phone.mimi.activity.WebActivity;
 import com.emogoth.android.phone.mimi.adapter.ThreadListAdapter;
 import com.emogoth.android.phone.mimi.autorefresh.RefreshScheduler2;
+import com.emogoth.android.phone.mimi.autorefresh.ThreadRefresher;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
@@ -155,6 +156,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private boolean startPositionPending = true;
     private long savedTopPostId = -1;
     private int savedTopPostOffset = 0;
+    // True from when the thread is shown until its new posts have been requested.
+    private boolean fetchPending;
     private int postFromExtras = 0;
     private MenuItem bookmarkMenuItem;
     private Toolbar toolbar;
@@ -283,6 +286,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
         layoutManager = new ThreadLayoutManager(getActivity());
         recyclerView.setLayoutManager(layoutManager);
+        // Only changed rows are redrawn; the default animation would make them flash.
+        recyclerView.setItemAnimator(null);
         recyclerView.addItemDecoration(new DividerItemDecoration(recyclerView.getContext(), LinearLayoutManager.VERTICAL));
 
         threadListAdapter = new ThreadListAdapter(currentThread, getChildFragmentManager());
@@ -364,7 +369,23 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 })
                 .subscribe();
 
-//        RxUtil.safeUnsubscribe(fetchThreadSubscription);
+        fetchPending = true;
+        if (isResumed()) {
+            fetchIfPending();
+        }
+    }
+
+    /**
+     * Loads new posts once per visit. Only the tab on screen is resumed, so tabs in the background
+     * no longer use up the one request per second that the visible one needs.
+     */
+    private void fetchIfPending() {
+        if (!fetchPending || viewModel == null) {
+            return;
+        }
+        fetchPending = false;
+
+        RxUtil.safeUnsubscribe(fetchThreadSubscription);
         fetchThreadSubscription = viewModel.fetchThread(false)
                 .subscribeOn(Schedulers.io())
                 .observeOn(AndroidSchedulers.mainThread())
@@ -377,9 +398,11 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                             final String archiveMessage = getString(R.string.archive_message, ((ArchivedChanThread) t).getName());
                             onErrorResponse(new Exception(archiveMessage));
                         }
+                        setThreadRemoved(true);
                     } else {
                         hideErrorMessage();
-                        Log.e(LOG_TAG, "Returned with " + t.getPosts().size() + " posts in thread /" + t.getBoardName() + "/" + t.getThreadId());
+                        setThreadRemoved(ThreadRefresher.isGone(t));
+                        Log.d(LOG_TAG, "Returned with " + t.getPosts().size() + " posts in thread /" + t.getBoardName() + "/" + t.getThreadId());
                     }
                 })
                 .doOnError(this::onErrorResponse)
@@ -763,6 +786,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         }
                     } else {
                         hideErrorMessage();
+                        setThreadRemoved(ThreadRefresher.isGone(chanThread));
                         if (chanThread.getPosts().size() > 0 && showLoading) {
                             showContent();
                         } else if (showLoading) {
@@ -1173,14 +1197,19 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             retryMessageButton.setOnClickListener(view -> refresh(true));
         }
 
-        if (viewModel.bookmarked()) {
-            RxUtil.safeUnsubscribe(historyRemovedSubscription);
-            historyRemovedSubscription = HistoryTableConnection.setHistoryRemovedStatus(boardName, threadId, true)
-                    .compose(DatabaseUtils.applySingleSchedulers())
-                    .subscribe();
+        if (ThreadRefresher.isGone(error)) {
+            setThreadRemoved(true);
         }
 
         Log.d(LOG_TAG, "Exception while accessing network", error);
+    }
+
+    /** Removed threads are no longer refreshed, so this must only be set when one is really over. */
+    private void setThreadRemoved(boolean removed) {
+        RxUtil.safeUnsubscribe(historyRemovedSubscription);
+        historyRemovedSubscription = HistoryTableConnection.setHistoryRemovedStatus(boardName, threadId, removed)
+                .compose(DatabaseUtils.applySingleSchedulers())
+                .subscribe(updated -> { }, error -> Log.e(LOG_TAG, "Error saving the thread status", error));
     }
 
     private void hideErrorMessage() {
@@ -1205,6 +1234,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     public void onResume() {
         super.onResume();
 
+        fetchIfPending();
         RefreshScheduler2.addThread(boardName, threadId);
     }
 

@@ -14,6 +14,8 @@
     <string name="credit_blatzar_summary">Inherited fork and centered-replies contribution</string>
     <string name="credit_maintainer_title" translatable="false">@jagumiel</string>
     <string name="credit_maintainer_summary">Current fork maintenance and modernization</string>
+    <string name="credit_samrwk99_title" translatable="false">@Samrwk99</string>
+    <string name="credit_samrwk99_summary">Forked from @jagumiel: faster saving, reliable batch downloads, performance and bug fixes</string>
     <string name="credit_provenance_title" translatable="false">@maestro12</string>
     <string name="credit_provenance_summary">Source of the GitHub fork network; not an attribution of original authorship</string>
     <string name="third_party_licenses_summary">Licenses and notices for bundled third-party components</string>
@@ -25,6 +27,7 @@
     <string name="credit_original_account_pref" translatable="false">credit_original_account_pref</string>
     <string name="credit_blatzar_pref" translatable="false">credit_blatzar_pref</string>
     <string name="credit_maintainer_pref" translatable="false">credit_maintainer_pref</string>
+    <string name="credit_samrwk99_pref" translatable="false">credit_samrwk99_pref</string>
     <string name="credit_provenance_pref" translatable="false">credit_provenance_pref</string>
 
     <string name="project_repository_url" translatable="false">https://github.com/jagumiel/mimi-reader</string>
@@ -33,5 +36,6 @@
     <string name="credit_original_account_url" translatable="false">https://github.com/MimiReader</string>
     <string name="credit_blatzar_url" translatable="false">https://github.com/Blatzar</string>
     <string name="credit_maintainer_url" translatable="false">https://github.com/jagumiel</string>
+    <string name="credit_samrwk99_url" translatable="false">https://github.com/Samrwk99</string>
     <string name="credit_provenance_url" translatable="false">https://github.com/maestro12</string>
 </resources>

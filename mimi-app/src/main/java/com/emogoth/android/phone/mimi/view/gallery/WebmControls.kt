@@ -227,6 +227,10 @@ class VideoControls @JvmOverloads constructor(context: Context, attrs: Attribute
 
     private fun setup(hasAudio: Boolean) {
         this.hasAudio = hasAudio
+        webm_play_button.setOnClickListener {
+            paused = !paused
+            playListener?.invoke(paused)
+        }
         if (hasAudio) {
             val m = !audioLocked
             setMuted(m, false)
@@ -245,10 +249,6 @@ class VideoControls @JvmOverloads constructor(context: Context, attrs: Attribute
                 true
             }
 
-            webm_play_button.setOnClickListener {
-                paused = !paused
-                playListener?.invoke(paused)
-            }
         } else {
             setMuted(muted = true, fromUser = false)
             mute_button.setOnLongClickListener(null)

@@ -28,6 +28,7 @@ class MoreInfoPrefsTest {
         R.string.credit_original_account_pref to "https://github.com/MimiReader",
         R.string.credit_blatzar_pref to "https://github.com/Blatzar",
         R.string.credit_maintainer_pref to "https://github.com/jagumiel",
+        R.string.credit_samrwk99_pref to "https://github.com/Samrwk99",
         R.string.credit_provenance_pref to "https://github.com/maestro12"
     )
 

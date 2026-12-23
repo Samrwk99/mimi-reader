@@ -29,6 +29,7 @@ existing missing/blocked-handler error handling. No support response is promised
 | [@MimiReader](https://github.com/MimiReader) | Eli's historical GitHub account, associated with inherited commits. |
 | [@Blatzar](https://github.com/Blatzar) | Immediate upstream fork; contributed centered replies. |
 | [@jagumiel](https://github.com/jagumiel) | Current fork maintenance and modernization. |
+| [@Samrwk99](https://github.com/Samrwk99) | Fork of jagumiel's repository; contributed faster saving, reliable batch downloads, performance work and bug fixes. |
 | [@maestro12](https://github.com/maestro12) | Current GitHub fork-network source, not proof of original application authorship. |
 
 The current GitHub fork chain is `jagumiel → Blatzar → maestro12`. Repository

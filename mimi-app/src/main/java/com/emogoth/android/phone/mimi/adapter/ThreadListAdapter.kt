@@ -15,7 +15,6 @@ import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
-import androidx.collection.LongSparseArray
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.util.Pair
 import androidx.fragment.app.FragmentManager
@@ -64,7 +63,6 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     private val userPosts: MutableList<Long> = ArrayList()
     private var boardName: String
     private var threadId: Long
-    private lateinit var timeMap: Array<CharSequence?>
     private var thumbnailClickListener: ThumbnailClickListener? = null
     private var replyMenuClickListener: ReplyMenuClickListener? = null
     private var defaultPostBackground = 0
@@ -72,12 +70,6 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     private var highlightTextBackground = 0
     private var selectedTextBackground = 0
 
-    //    private List<Long> userPostList;
-    private val repliesText: MutableList<String> = ArrayList()
-    private val imagesText: MutableList<String> = ArrayList()
-    private lateinit var colorList: IntArray
-    private val thumbUrlMap = LongSparseArray<String>()
-    private val fullImageUrlMap = LongSparseArray<String>()
     private var foundPosts: LinkedHashMap<Long, TextSearchResult> = LinkedHashMap()
     private var postFilter: PostFilter? = null
     private var foundPos = FIND_NO_RESULTS
@@ -85,33 +77,13 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     private val imageSpoilersEnabled: Boolean
     private val customSpoilerUrl: String
     private val spoilerUrl: String
-    private fun setupThread() {
-        timeMap = arrayOfNulls(items.size)
-        colorList = IntArray(items.size)
-        //        this.userPostList = ThreadRegistry.getInstance().getUserPosts(boardName, threadId);
-        val context = instance.applicationContext
-        for (i in items.indices) {
-            val post = items[i]
-            val dateString = DateUtils.getRelativeTimeSpanString(
-                    post.time * 1000L,
-                    System.currentTimeMillis(),
-                    DateUtils.MINUTE_IN_MILLIS,
-                    DateUtils.FORMAT_ABBREV_RELATIVE)
-            if (MediaContract.hasRemoteMedia(post)) {
-                thumbUrlMap.put(post.no, MediaContract.thumbnailUrl(MimiUtil.https() + context.getString(R.string.thumb_link), boardName, post))
-                fullImageUrlMap.put(post.no, MediaContract.mediaUrl(MimiUtil.https() + context.getString(R.string.image_link), boardName, post))
-            }
-            repliesText.add(context.resources.getQuantityString(R.plurals.replies_plural, post.repliesFrom.size, post.repliesFrom.size))
-            imagesText.add(context.resources.getQuantityString(R.plurals.image_plural, post.images, post.images))
-            timeMap[i] = dateString
-            if (!TextUtils.isEmpty(post.id)) {
-                colorList[i] = ChanUtil.calculateColorBase(post.id)
-            }
-            if (post.fsize > 0 && MediaContract.hasRemoteMedia(post)) {
-                post.humanReadableFileSize = MimiUtil.humanReadableByteCount(post.fsize.toLong(), true) + " " + MediaContract.normalizedExtension(post.ext).substring(1).uppercase(Locale.getDefault())
-            }
-        }
-    }
+    private val thumbBaseUrl = MimiUtil.https() + instance.applicationContext.getString(R.string.thumb_link)
+    private val imageBaseUrl = MimiUtil.https() + instance.applicationContext.getString(R.string.image_link)
+    private fun relativeTime(post: ChanPost): CharSequence = DateUtils.getRelativeTimeSpanString(
+            post.time * 1000L,
+            System.currentTimeMillis(),
+            DateUtils.MINUTE_IN_MILLIS,
+            DateUtils.FORMAT_ABBREV_RELATIVE)
 
     private fun initMetadataDrawables(): Pair<VectorDrawableCompat?, VectorDrawableCompat?> {
         val theme = instance.theme
@@ -184,13 +156,8 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     }
 
     private fun reset(posts: List<ChanPost>) {
-        thumbUrlMap.clear()
-        fullImageUrlMap.clear()
-        repliesText.clear()
-        imagesText.clear()
         items.clear()
         items.addAll(posts)
-        setupThread()
     }
 
     fun setThread(thread: ChanThread) {
@@ -201,13 +168,21 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             notifyDataSetChanged()
             return
         }
-        if (thread.posts.size > items.size && items.size > 1 || thread is ArchivedChanThread) {
-            reset(thread.posts)
-            notifyDataSetChanged()
-        } else if (items.size <= 1) {
-            reset(thread.posts)
-            notifyDataSetChanged()
+        if (thread.posts.size <= items.size && items.size > 1 && thread !is ArchivedChanThread) {
+            return
         }
+
+        val old = ArrayList(items)
+        reset(thread.posts)
+        val changed = if (thread is ArchivedChanThread) null else changedPosts(old, items)
+        if (changed == null) {
+            notifyDataSetChanged()
+            return
+        }
+
+        // New posts are normally only added at the end, so leave the rows above them alone.
+        changed.forEach { notifyItemChanged(it) }
+        notifyItemRangeInserted(old.size, items.size - old.size)
     }
 
     override fun getItemViewType(position: Int): Int {
@@ -219,13 +194,16 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     }
 
     override fun onBindViewHolder(vh: RecyclerView.ViewHolder, position: Int) {
-        val startTime = System.currentTimeMillis()
         val viewHolder = vh as ViewHolder
         val postItem = items[position] ?: return
-        val postTime = timeMap[position]
-        val userColor = colorList[position]
-        val replyText = repliesText[position]
-        val imageText = imagesText[position]
+        val resources = instance.applicationContext.resources
+        val postTime = relativeTime(postItem)
+        val userColor = if (TextUtils.isEmpty(postItem.id)) 0 else ChanUtil.calculateColorBase(postItem.id)
+        val replyText = resources.getQuantityString(R.plurals.replies_plural, postItem.repliesFrom.size, postItem.repliesFrom.size)
+        val imageText = resources.getQuantityString(R.plurals.image_plural, postItem.images, postItem.images)
+        val hasMedia = MediaContract.hasRemoteMedia(postItem)
+        val thumbnailUrl = if (hasMedia) MediaContract.thumbnailUrl(thumbBaseUrl, boardName, postItem) else null
+        val mediaUrl = if (hasMedia) MediaContract.mediaUrl(imageBaseUrl, boardName, postItem) else null
         val searchResult = getSearchResultByPostId(postItem.no)
         //        final int postPosition = getListPositionFromResultPosition(foundPos);
 //        final boolean selected = foundPos >= 0 && position == postPosition;
@@ -242,26 +220,26 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         viewHolder.thumbnailContainer.setOnClickListener { v: View? ->
             if (thumbnailClickListener != null) {
                 val postsWithImages = getPostsWithImages(items)
-                val position1 = postsWithImages.indexOf(postItem)
+                val position1 = MimiUtil.findPostPositionById(postItem.no, postsWithImages)
                 thumbnailClickListener?.onThumbnailClick(postsWithImages, threadId, position1, boardName)
             }
         }
         val thumbUrl: String?
         val imageUrl: String?
         if (postItem is ArchivedChanPost) {
-            thumbUrl = postItem.thumbLink ?: thumbUrlMap[postItem.no]
-            imageUrl = postItem.mediaLink ?: fullImageUrlMap[postItem.no]
+            thumbUrl = postItem.thumbLink ?: thumbnailUrl
+            imageUrl = postItem.mediaLink ?: mediaUrl
         } else {
             thumbUrl = if (!imageSpoilersEnabled) {
-                thumbUrlMap[postItem.no]
+                thumbnailUrl
             } else if (postItem.spoiler > 0 && postItem.customSpoiler > 0) {
                 String.format(customSpoilerUrl, boardName, postItem.customSpoiler)
             } else if (postItem.spoiler > 0) {
                 spoilerUrl
             } else {
-                thumbUrlMap[postItem.no]
+                thumbnailUrl
             }
-            imageUrl = fullImageUrlMap[postItem.no]
+            imageUrl = mediaUrl
         }
         val country: String?
         val url: String?
@@ -548,9 +526,6 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             }
             Glide.with(viewHolder.thumbUrl.context).clear(viewHolder.thumbUrl)
         }
-        val endTime = System.currentTimeMillis()
-        val delta = endTime - startTime
-        Log.d(LOG_TAG, "onBindViewHolder took " + delta + "ms")
     }
 
     private fun setPostOwner(post: ChanPost, claim: Boolean) {
@@ -881,6 +856,31 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         const val VIEW_TOP_LIST_ITEM = 11
         const val VIEW_NORMAL_LIST_ITEM = 12
         private const val FIND_NO_RESULTS = -2
+
+        /**
+         * The rows of [old] that look different in [new], or null when the lists don't line up
+         * (for example after a post was deleted) and everything has to be redrawn.
+         */
+        internal fun changedPosts(old: List<ChanPost>, new: List<ChanPost>): List<Int>? {
+            if (old.size > new.size || old.indices.any { old[it].no != new[it].no }) {
+                return null
+            }
+            if (old.size == 1) {
+                // The first post comes from the board list until the thread itself has loaded.
+                return listOf(0)
+            }
+            return old.indices.filter { i ->
+                val a = old[i]
+                val b = new[i]
+                a.repliesFrom.size != b.repliesFrom.size ||
+                        a.replies != b.replies ||
+                        a.images != b.images ||
+                        a.isClosed != b.isClosed ||
+                        a.isSticky != b.isSticky ||
+                        a.filename != b.filename ||
+                        a.comment?.toString() != b.comment?.toString()
+            }
+        }
     }
 
     init {
@@ -914,7 +914,6 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         imageSpoilersEnabled = imageSpoilersEnabled(appContext)
         spoilerUrl = MimiUtil.https() + appContext.getString(R.string.spoiler_link) + appContext.getString(R.string.spoiler_path)
         customSpoilerUrl = MimiUtil.https() + appContext.getString(R.string.spoiler_link) + appContext.getString(R.string.custom_spoiler_path)
-        setupThread()
     }
 
 }

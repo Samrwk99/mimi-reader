@@ -51,13 +51,18 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
     fun fetchThread(force: Boolean = true): Single<ChanThread> {
         val size = if (force) 0 else thread.posts.size
         return dataSource.fetchThread(boardName, threadId, size)
+                .flatMap { chanThread ->
+                    // Only screens load threads through here, so this is when it was last opened.
+                    HistoryTableConnection.setLastAccess(boardName, threadId)
+                            .onErrorReturnItem(false)
+                            .map { chanThread }
+                }
     }
 
     fun setLastReadPosition(pos: Int, visibleItems: Int): Single<Boolean> {
         if (pos > this.lastReadPosition && pos > 0) {
             this.lastReadPosition = pos
             this.unread = thread.posts.size - pos - visibleItems
-            Log.e(TAG, "Unread: ${this.unread}, Last Read Position: ${this.lastReadPosition}")
             return dataSource.updateHistoryLastRead(boardName, threadId, pos, unread)
         }
 

@@ -85,9 +85,13 @@ import com.mimireader.chanlib.models.ChanPost;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.regex.Matcher;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 import io.reactivex.Flowable;
 import io.reactivex.Single;
@@ -153,6 +157,10 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     private PostItemClickListener clickListener;
 
     private Disposable catalogSubscription;
+    private Disposable savedCopySubscription;
+    // The saved copy is being put on screen now, and it is what the list currently shows.
+    private boolean showingSavedCopy;
+    private boolean savedCopyShown;
     private Disposable fetchBoardsSubscription;
     private Disposable fetchHistorySubscription;
     private Disposable lastAccessSubscription;
@@ -261,11 +269,10 @@ public class PostItemsListFragment extends MimiFragmentBase implements
         errorRefreshButton.setOnClickListener(v -> refreshBoard(true));
 
         if (savedInstanceState == null || forceRefresh) {
-            fetchCatalog(true);
-
             Log.i(LOG_TAG, "Fetching catalog");
             showLoadingLayout();
-
+            showSavedCopy();
+            fetchCatalog(true);
 
         } else {
             Parcelable listState = savedInstanceState.getParcelable(LIST_VIEW_STATE);
@@ -352,7 +359,12 @@ public class PostItemsListFragment extends MimiFragmentBase implements
         }
 
         if (getActivity() != null) {
-            listRefreshLayout.setRefreshing(false);
+            final boolean loadingFresh = showingSavedCopy;
+            // Don't pull the list out from under someone already reading the saved copy.
+            final boolean keepPosition = savedCopyShown && listView.canScrollVertically(-1);
+            savedCopyShown = showingSavedCopy;
+            showingSavedCopy = false;
+            listRefreshLayout.setRefreshing(loadingFresh);
 
             try {
                 if (getActivity() != null) {
@@ -360,17 +372,21 @@ public class PostItemsListFragment extends MimiFragmentBase implements
 
                     RxUtil.safeUnsubscribe(fetchHistorySubscription);
                     fetchHistorySubscription = HistoryTableConnection.fetchHistory()
-                            .compose(DatabaseUtils.applySingleSchedulers())
-                            .subscribe(histories -> {
-                                List<ChanPost> posts = catalog.getPosts();
+                            .map(histories -> {
+                                final Map<Long, Boolean> watched = new HashMap<>();
                                 for (History history : histories) {
-                                    for (ChanPost post : posts) {
-                                        if (post.getNo() == history.getThreadId()) {
-                                            post.setWatched(history.getWatched());
-                                        }
+                                    watched.put(history.getThreadId(), history.getWatched());
+                                }
+                                final List<ChanPost> matched = catalog.getPosts();
+                                for (ChanPost post : matched) {
+                                    if (watched.containsKey(post.getNo())) {
+                                        post.setWatched(watched.get(post.getNo()));
                                     }
                                 }
-
+                                return matched;
+                            })
+                            .compose(DatabaseUtils.applySingleSchedulers())
+                            .subscribe(posts -> {
                                 if (BuildConfig.DEBUG) {
                                     Log.d(LOG_TAG, "Setting items to the adapter");
                                 }
@@ -378,13 +394,18 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                                 postList.addAll(posts);
                                 postItemsAdapter.setPosts(postList, boardName, boardTitle);
 
-                                if (refreshing) {
+                                if (refreshing && !keepPosition) {
                                     scrollListToTop(listView);
                                 } else if (listState != null) {
                                     listView.getLayoutManager().onRestoreInstanceState(listState);
                                 }
 
                                 showContent();
+                                // A saved copy is on screen while the new one is still loading.
+                                listRefreshLayout.setRefreshing(loadingFresh);
+                            }, throwable -> {
+                                Log.e(LOG_TAG, "Error loading board", throwable);
+                                showError(getString(R.string.generic_board_load_error));
                             });
 
 
@@ -527,6 +548,32 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                 });
     }
 
+    /** Shows the last saved version of the board, if there is one, until the new one arrives. */
+    private void showSavedCopy() {
+        RxUtil.safeUnsubscribe(savedCopySubscription);
+        savedCopySubscription = Single.zip(
+                CatalogTableConnection.fetchPosts(boardName)
+                        .map(CatalogTableConnection.convertDbPostsToChanPosts())
+                        .map(posts -> {
+                            final ChanCatalog catalog = new ChanCatalog();
+                            catalog.setBoardName(boardName);
+                            catalog.setPosts(posts);
+                            return catalog;
+                        }),
+                HiddenThreadTableConnection.fetchHiddenThreads(boardName),
+                FilterTableConnection.fetchFiltersByBoard(boardName),
+                hideThreads())
+                .map(this::processCatalog)
+                .flatMap(sortPosts())
+                .compose(DatabaseUtils.applySingleSchedulers())
+                .subscribe(catalog -> {
+                    if (postList.isEmpty() && !catalog.getPosts().isEmpty()) {
+                        showingSavedCopy = true;
+                        catalogResponse(catalog, null, false);
+                    }
+                }, throwable -> Log.w(LOG_TAG, "Could not load the saved copy of the board", throwable));
+    }
+
     private void fetchCatalog(final boolean refreshing) {
         RxUtil.safeUnsubscribe(catalogSubscription);
         Log.w(LOG_TAG, viewModel == null ? "Viewmodel is null" : "Viewmodel is not null");
@@ -547,6 +594,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                 .compose(DatabaseUtils.applySingleSchedulers())
                 .subscribe(catalog -> {
                     Log.d(LOG_TAG, "Finished fetching catalog");
+                    RxUtil.safeUnsubscribe(savedCopySubscription);
                     if (catalog.getPosts().size() > 0) {
                         catalogResponse(catalog, null, refreshing);
                         if (catalog instanceof CachedCatalog) {
@@ -570,43 +618,15 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     private Function3<ChanCatalog, List<HiddenThread>, List<Filter>, ChanCatalog> hideThreads() {
         return (chanCatalog, hiddenThreads, filters) -> {
             if (chanCatalog != null) {
+                final Set<Long> hiddenIds = new HashSet<>();
+                for (HiddenThread hiddenThread : hiddenThreads) {
+                    hiddenIds.add(hiddenThread.getThreadId());
+                }
+                final List<Pattern> patterns = compileFilters(filters);
+
                 List<ChanPost> posts = new ArrayList<>();
                 for (ChanPost post : chanCatalog.getPosts()) {
-                    boolean found = false;
-                    for (HiddenThread hiddenThread : hiddenThreads) {
-                        if (hiddenThread.getThreadId() == post.getNo()) {
-                            found = true;
-                            break;
-                        }
-                    }
-
-                    if (filters != null && filters.size() > 0 && !found) {
-                        for (Filter filter : filters) {
-                            if (found) {
-                                break;
-                            }
-
-                            Pattern filterPattern = Pattern.compile(filter.getFilter(), Pattern.CASE_INSENSITIVE);
-
-                            Matcher matcher;
-                            if (post.getCom() != null) {
-                                matcher = filterPattern.matcher(post.getCom());
-                                found = matcher.find();
-                            }
-
-                            if (post.getSub() != null && !found) {
-                                matcher = filterPattern.matcher(post.getSub());
-                                found = matcher.find();
-                            }
-
-                            if (post.getName() != null && !found) {
-                                matcher = filterPattern.matcher(post.getName());
-                                found = matcher.find();
-                            }
-                        }
-                    }
-
-                    if (!found) {
+                    if (!hiddenIds.contains(post.getNo()) && !matchesAny(patterns, post)) {
                         posts.add(post);
                     }
                 }
@@ -616,6 +636,34 @@ public class PostItemsListFragment extends MimiFragmentBase implements
             }
             return chanCatalog;
         };
+    }
+
+    private static List<Pattern> compileFilters(List<Filter> filters) {
+        final List<Pattern> patterns = new ArrayList<>();
+        if (filters != null) {
+            for (Filter filter : filters) {
+                try {
+                    patterns.add(Pattern.compile(filter.getFilter(), Pattern.CASE_INSENSITIVE));
+                } catch (PatternSyntaxException error) {
+                    // One bad filter shouldn't stop the whole board from loading.
+                    Log.w(LOG_TAG, "Ignoring an invalid filter", error);
+                }
+            }
+        }
+        return patterns;
+    }
+
+    private static boolean matchesAny(List<Pattern> patterns, ChanPost post) {
+        for (Pattern pattern : patterns) {
+            if (matches(pattern, post.getCom()) || matches(pattern, post.getSub()) || matches(pattern, post.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matches(Pattern pattern, CharSequence text) {
+        return text != null && pattern.matcher(text).find();
     }
 
     private Function<ChanCatalog, Flowable<ChanCatalog>> hidePosts() {
@@ -1021,9 +1069,16 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     public void onPause() {
         super.onPause();
 
-        RxUtil.safeUnsubscribe(catalogSubscription);
         RxUtil.safeUnsubscribe(fetchBoardsSubscription);
+    }
+
+    @Override
+    public void onDestroyView() {
+        // Not in onPause: opening a thread while the board is still loading must not cancel it.
+        RxUtil.safeUnsubscribe(catalogSubscription);
+        RxUtil.safeUnsubscribe(savedCopySubscription);
         RxUtil.safeUnsubscribe(fetchHistorySubscription);
+        super.onDestroyView();
     }
 
     @Override

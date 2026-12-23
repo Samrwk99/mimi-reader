@@ -283,7 +283,11 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         final HolderAbstractor viewHolder = new HolderAbstractor(holder);
 
         if (clickListener != null) {
-            viewHolder.cardRoot.setOnClickListener(v -> clickListener.onPostItemClick(v, postList, position, boardTitle, boardName, threadId));
+            viewHolder.cardRoot.setOnClickListener(v -> {
+                // The row may have moved since it was drawn, for example after a refresh.
+                final int current = MimiUtil.findPostPositionById(threadId, postList);
+                clickListener.onPostItemClick(v, postList, current >= 0 ? current : position, boardTitle, boardName, threadId);
+            });
         }
 
         if (viewHolder.flagIcon != null) {
@@ -519,20 +523,21 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
                 if (watched) {
                     viewHolder.bookmarkButton.setText(R.string.ic_bookmark_unset);
-                    HistoryTableConnection.removeHistory(boardName, threadId)
-                            .compose(DatabaseUtils.applySingleSchedulers())
-                            .subscribe();
-                    RefreshScheduler2.removeThread(boardName, threadId);
-//                    RefreshScheduler.getInstance().removeThread(boardName, threadId);
                 } else {
                     viewHolder.bookmarkButton.setText(R.string.ic_bookmark_set);
-                    RefreshScheduler2.addThread(boardName, threadId);
-//                    RefreshScheduler.getInstance().addThread(boardName, threadId, true);
                 }
 
-                HistoryTableConnection.setBookmark(boardName, threadId, !watched)
+                // Make sure the thread has a history row first: a bookmark is a flag on that row.
+                HistoryTableConnection.putHistory(boardName, threadId, threadItem, threadItem.getReplies() + 1)
+                        .flatMap(added -> HistoryTableConnection.setBookmark(boardName, threadId, !watched))
                         .compose(DatabaseUtils.applySingleSchedulers())
-                        .subscribe();
+                        .subscribe(saved -> {
+                            if (watched) {
+                                RefreshScheduler2.removeThread(boardName, threadId);
+                            } else {
+                                RefreshScheduler2.addThread(boardName, threadId);
+                            }
+                        }, throwable -> Log.e(LOG_TAG, "Error saving bookmark", throwable));
             });
         }
 

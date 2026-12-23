@@ -89,11 +89,6 @@ object HistoryTableConnection {
         }
     }
 
-    private fun fetchHistorySortedByLastAccess(): Single<List<History>> {
-        return getInstance()?.history()?.getAllByLastAccess()?.first(emptyList())
-                ?: Single.just(emptyList())
-    }
-
 //    @JvmStatic
 //    fun setThreadActive(boardName: String, threadId: Long, active: Boolean): Single<Boolean> {
 //        return getInstance()?.history()?.threadActive(boardName, threadId, active)?.map { value: Int -> value > 0 }
@@ -112,42 +107,46 @@ object HistoryTableConnection {
                 ?: Single.just(false)
     }
 
+    /** Saves the new size and unread count together, so screens watching history update once. */
     @JvmStatic
-    fun setThreadSize(boardName: String, threadId: Long, size: Int): Single<Boolean> {
-        return getInstance()?.history()?.threadSize(boardName, threadId, size)?.map { value: Int -> value > 0 }
+    fun setRefreshed(boardName: String, threadId: Long, size: Int, unread: Int): Single<Boolean> {
+        return getInstance()?.history()?.refreshed(boardName, threadId, size, unread)?.map { value: Int -> value > 0 }
                 ?: Single.just(false)
     }
 
     @JvmStatic
-    fun keepLatest(numberOfThreadsToKeep: Int): Single<Boolean> {
-        return fetchHistorySortedByLastAccess()
-                .flatMap { histories: List<History> ->
-                    if (histories.size > numberOfThreadsToKeep) {
-                        val prunedHistories: MutableList<History> = ArrayList(histories.size - numberOfThreadsToKeep)
-                        var i = numberOfThreadsToKeep
-                        while (i < histories.size) {
-                            prunedHistories.add(histories[i])
-                            i++
-                        }
-                        return@flatMap Single.just<List<History>>(prunedHistories)
-                    } else {
-                        return@flatMap Single.just<List<History>>(emptyList())
-                    }
-                }
-                .flatMap { histories: List<History> ->
-                    val threads: MutableList<Long> = ArrayList(histories.size)
-                    for (history in histories) {
-                        threads.add(history.threadId)
-                    }
-                    Single.just(threads)
-                }
-                .flatMap { threadList: List<Long> ->
-                    if (threadList.isEmpty()) {
-                        return@flatMap Single.just(false)
-                    }
-                    Single.zip(PostTableConnection.removeThreads(threadList), removeThreads(threadList),
-                            BiFunction { aBoolean: Boolean, aBoolean2: Boolean -> aBoolean && aBoolean2 })
-                }
+    fun setLastAccess(boardName: String, threadId: Long): Single<Boolean> {
+        return getInstance()?.history()?.lastAccessed(boardName, threadId, System.currentTimeMillis())
+                ?.map { value: Int -> value > 0 }
+                ?: Single.just(false)
+    }
+
+    /** Gives bookmarks that were wrongly marked as removed another chance to refresh. */
+    @JvmStatic
+    fun retryRemovedBookmarks(): Single<Int> {
+        return getInstance()?.history()?.retryRemovedBookmarks() ?: Single.just(0)
+    }
+
+    /**
+     * Drops the saved posts of old threads. Bookmarks always keep theirs, and so does the thread
+     * being loaded.
+     */
+    @JvmStatic
+    fun keepLatest(numberOfThreadsToKeep: Int, currentThreadId: Long): Single<Boolean> {
+        return DatabaseUtils.singleOnIo {
+            val historyDao = getInstance()?.history() ?: return@singleOnIo false
+            removePosts(historyDao.getOldThreadIds(numberOfThreadsToKeep, currentThreadId))
+            true
+        }
+    }
+
+    private fun removePosts(threadIds: List<Long>) {
+        val database = getInstance() ?: return
+        // SQLite limits how many values one query can take.
+        for (ids in threadIds.chunked(500)) {
+            database.posts().deleteThreads(ids)
+            database.archivedPosts().removeThreads(ids)
+        }
     }
 
     @JvmStatic
@@ -190,15 +189,16 @@ object HistoryTableConnection {
         }
     }
 
+    /** Clears either the bookmarks or the history, never both. */
     @JvmStatic
     fun removeAllHistory(watched: Boolean): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
             val historyDao = getInstance()?.history() ?: return@singleOnIo false
-            historyDao.clear()
+            val threadIds = historyDao.getThreadIds(watched)
+            historyDao.clear(watched)
+            removePosts(threadIds)
             true
         }
-                .flatMap { PostTableConnection.removeAllThreads() }
-                .flatMap { removeAllThreads() }
                 .onErrorReturn { throwable: Throwable ->
                     Log.e(LOG_TAG, "Error deleting all history", throwable)
                     false
@@ -207,32 +207,19 @@ object HistoryTableConnection {
 
     @JvmStatic
     fun updateHistoryOrder(historyList: List<History>): Single<Boolean> {
-        if (historyList.isEmpty()) {
+        val ids = historyList.mapNotNull { it.id }
+        if (ids.isEmpty()) {
             Log.e(LOG_TAG, "Cannot update history order: history list is blank")
             return Single.just(false)
         }
-        return Flowable.defer { Flowable.just(historyList) }
-                .flatMapIterable { histories: List<History> ->
-                    for (i in histories.indices) {
-                        histories[i].orderId = i
-                    }
-                    histories
-                }
-                .flatMap(Function { history: History -> setOrder(history.boardName, history.threadId, history.orderId).toFlowable() } as Function<History, Flowable<Boolean>>)
-                .onErrorReturn { throwable: Throwable? ->
-                    Log.e(LOG_TAG, "Error updating history order: size=" + historyList.size, throwable)
-                    false
-                }
-                .toList()
-                .map { booleans: List<Boolean> ->
-                    var success = true
-                    for (b in booleans) {
-                        if (success) {
-                            success = b
-                        }
-                    }
-                    success
-                }
+        return DatabaseUtils.singleOnIo {
+            val historyDao = getInstance()?.history() ?: return@singleOnIo false
+            historyDao.saveOrder(ids)
+            true
+        }.onErrorReturn { throwable: Throwable ->
+            Log.e(LOG_TAG, "Error updating history order: size=" + historyList.size, throwable)
+            false
+        }
     }
 
     @JvmStatic
@@ -268,20 +255,12 @@ object HistoryTableConnection {
                 } ?: Single.just(emptyList())
     }
 
+    /** Saves both values together, so screens watching history update once. */
     @JvmStatic
-    fun setLastReadPos(boardName: String, threadId: Long, pos: Int): Single<Boolean> {
-        return getInstance()?.history()?.lastReadPos(boardName, threadId, pos)?.map { value: Int -> value > 0 }
+    fun setLastRead(boardName: String, threadId: Long, pos: Int, unread: Int): Single<Boolean> {
+        return getInstance()?.history()?.lastRead(boardName, threadId, pos, unread)?.map { value: Int -> value > 0 }
                 ?.onErrorReturn { throwable: Throwable? ->
                     Log.e(LOG_TAG, "Failed to set the last read position to $pos", throwable)
-                    false
-                } ?: Single.just(false)
-    }
-
-    @JvmStatic
-    fun setUnreadCount(boardName: String, threadId: Long, unread: Int): Single<Boolean> {
-        return getInstance()?.history()?.unreadCount(boardName, threadId, unread)?.map { value: Int -> value > 0 }
-                ?.onErrorReturn { throwable: Throwable? ->
-                    Log.e(LOG_TAG, "Failed to set the unread count to $unread", throwable)
                     false
                 } ?: Single.just(false)
     }

@@ -174,6 +174,7 @@ abstract class MimiActivity : AppCompatActivity(), PreferenceChangeListener,
         drawerLayout = findViewById<View>(drawerLayoutRes) as DrawerLayout
         val dt = object : ActionBarDrawerToggle(this, drawerLayout, R.string.app_name, R.string.app_name) {
             override fun onDrawerOpened(drawerView: View) {
+                showDrawerBookmarks()
                 invalidateOptionsMenu()
                 syncState()
                 refreshBackNavigationState()
@@ -187,6 +188,9 @@ abstract class MimiActivity : AppCompatActivity(), PreferenceChangeListener,
 
             override fun onDrawerSlide(drawerView: View, slideOffset: Float) {
                 super.onDrawerSlide(drawerView, slideOffset)
+                if (slideOffset > 0f) {
+                    showDrawerBookmarks()
+                }
                 customBackCallback.isEnabled = slideOffset > 0f || hasCustomBackNavigation()
             }
         }
@@ -203,17 +207,18 @@ abstract class MimiActivity : AppCompatActivity(), PreferenceChangeListener,
         refreshBackNavigationState()
     }
 
+    private fun showDrawerBookmarks() {
+        (supportFragmentManager.findFragmentByTag(TAG_NAV_DRAWER) as? NavDrawerFragment)?.showBookmarks()
+    }
+
     fun updateBadge() {
+        RxUtil.safeUnsubscribe(historyObserver)
         historyObserver = observeHistory(true)
                 .subscribeOn(Schedulers.computation())
+                .map { bookmarks -> bookmarks.sumOf { it.unreadCount } }
+                .distinctUntilChanged()
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe {
-                    var unread = 0
-                    for (history in it) {
-                        unread += history.unreadCount
-                    }
-                    setNavigationIconWithBadge(navDrawable, unread)
-                }
+                .subscribe { unread -> setNavigationIconWithBadge(navDrawable, unread) }
     }
 
     protected fun setNavigationIconWithBadge(drawableRes: Int, count: Int) {

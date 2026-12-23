@@ -36,12 +36,18 @@ abstract class MimiDatabase : RoomDatabase() {
         const val ARCHIVED_POSTS_TABLE = "archived_posts"
         const val REFRESH_QUEUE_TABLE = "refresh_queue"
 
+        @Volatile
         private var instance: MimiDatabase? = null
 
         @JvmStatic
         fun getInstance(): MimiDatabase? {
             if (instance == null) {
                 synchronized(MimiDatabase::class) {
+                    // Another thread may have opened it while this one waited. Two copies would
+                    // not see each other's changes.
+                    if (instance != null) {
+                        return instance
+                    }
                     instance = Room.databaseBuilder(MimiApplication.instance.applicationContext, MimiDatabase::class.java, "mimi.db")
                             .addMigrations(MIGRATION_8_9)
                             .addMigrations(MIGRATION_15_16)

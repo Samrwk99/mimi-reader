@@ -24,6 +24,11 @@ import java.util.*
 import kotlin.collections.ArrayList
 
 open class ChanDataSource {
+    companion object {
+        /** How many threads keep a saved copy, not counting bookmarks. */
+        private const val SAVED_THREADS = 50
+    }
+
     private val TAG = ChanDataSource::class.java.simpleName
 
     var userPosts = ArrayList<Long>()
@@ -97,7 +102,7 @@ open class ChanDataSource {
             return Single.just(chanThread)
         }
 
-        return HistoryTableConnection.keepLatest(5)
+        return HistoryTableConnection.keepLatest(SAVED_THREADS, threadId)
                 .flatMap {
                     HistoryTableConnection.putHistory(
                             boardName,
@@ -150,7 +155,8 @@ open class ChanDataSource {
                     // an ErrorChanThread object by itself.
                     .onErrorReturn {
                         Log.e(TAG, "Could not fetch archive for /$boardName/$threadId", it)
-                        ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), it)
+                        // Report the original 404: the thread is gone, whatever the archive said.
+                        ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), throwable)
                     }
                     .zipWith(ArchivedPostTableConnection.removeThread(boardName, threadId))
                     .flatMap { (a, _) ->
@@ -171,8 +177,7 @@ open class ChanDataSource {
     }
 
     fun updateHistoryLastRead(boardName: String, threadId: Long, lastReadPosition: Int, unreadCount: Int): Single<Boolean> {
-        return HistoryTableConnection.setLastReadPos(boardName, threadId, lastReadPosition)
-                .flatMap { HistoryTableConnection.setUnreadCount(boardName, threadId, if (unreadCount < 0) 0 else unreadCount) }
+        return HistoryTableConnection.setLastRead(boardName, threadId, lastReadPosition, unreadCount.coerceAtLeast(0))
     }
 
     fun updateHistoryBookmark(boardName: String, threadId: Long, bookmarked: Boolean): Single<Boolean> {
@@ -181,13 +186,13 @@ open class ChanDataSource {
 
     fun fetchCatalog(boardName: String): Single<ChanCatalog> {
         return chanConnector.fetchCatalog(boardName)
-                .flatMap { catalog ->
-                    CatalogTableConnection.replacePosts(catalog)
-                            .onErrorReturn { error ->
-                                Log.e(TAG, "Could not cache catalog /$boardName/", error)
-                                false
-                            }
-                            .map { catalog }
+                .doOnSuccess { catalog ->
+                    // Save a copy in the background; showing the board doesn't need to wait for it.
+                    val copy = ChanCatalog()
+                    copy.boardName = catalog.boardName
+                    copy.posts = ArrayList(catalog.posts ?: emptyList())
+                    val saving = CatalogTableConnection.replacePosts(copy)
+                            .subscribe({}, { error -> Log.e(TAG, "Could not cache catalog /$boardName/", error) })
                 }
                 .onErrorResumeNext { error: Throwable ->
                     Log.w(TAG, "Could not refresh catalog /$boardName/; loading cached content", error)

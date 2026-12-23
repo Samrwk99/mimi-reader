@@ -44,3 +44,9 @@
 -keep class com.shockwave.pdfium.util.Size {
     public <init>(int, int);
 }
+
+# Debug and verbose logging is only useful in debug builds. Warnings and errors are kept.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

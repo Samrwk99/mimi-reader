@@ -47,6 +47,8 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import io.reactivex.Single;
+import io.reactivex.android.schedulers.AndroidSchedulers;
 import io.reactivex.disposables.Disposable;
 
 public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHolder> {
@@ -57,7 +59,6 @@ public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHold
 
     private LinkedList<CharSequence> timeList;
     private Disposable updateHistoryOrderSubscription;
-    private Disposable fetchPostSubscription;
     private Disposable removeHistorySubscription;
 
     private final List<History> historyList = new ArrayList<>();
@@ -228,41 +229,25 @@ public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHold
     }
 
     public void clearHistory() {
-        if (historyList.size() > 0) {
-
-            RxUtil.safeUnsubscribe(fetchPostSubscription);
-            fetchPostSubscription = HistoryTableConnection.fetchPost(historyList.get(0).getBoardName(), historyList.get(0).getThreadId())
-                    .compose(DatabaseUtils.<History>applySingleSchedulers())
-                    .subscribe(history -> {
-                        if (history.getThreadId() == -1) {
-                            return;
-                        }
-
-                        final boolean watched = history.getWatched();
-                        for (int position = 0; position < historyList.size(); position++) {
-                            final History historyItem = historyList.get(position);
-
-//                            RefreshScheduler.getInstance().removeThread(historyItem.getBoardName(), historyItem.getThreadId());
-
-                            historyList.remove(position);
-                            timeList.remove(position);
-
-                        }
-
-//                        ThreadRegistry.getInstance().clear();
-                        MimiUtil.removeHistory(watched).subscribe();
-
-                        isEditMode = false;
-                        notifyDataSetChanged();
-                    });
+        if (historyList.isEmpty()) {
+            return;
         }
+
+        final boolean watched = historyList.get(0).getWatched();
+        historyList.clear();
+        timeList.clear();
+        isEditMode = false;
+        notifyDataSetChanged();
+
+        RxUtil.safeUnsubscribe(updateHistoryOrderSubscription);
+        MimiUtil.removeHistory(watched).subscribe();
     }
 
+    /** Saves the order once dragging settles, not on every row it passes. */
     private void startUpdateTimer(List<History> histories) {
         RxUtil.safeUnsubscribe(updateHistoryOrderSubscription);
-        updateHistoryOrderSubscription = HistoryTableConnection.updateHistoryOrder(histories)
-                .compose(DatabaseUtils.applySingleSchedulers())
-                .delay(500, TimeUnit.MILLISECONDS)
+        updateHistoryOrderSubscription = Single.timer(500, TimeUnit.MILLISECONDS, AndroidSchedulers.mainThread())
+                .flatMap(ignored -> HistoryTableConnection.updateHistoryOrder(new ArrayList<>(histories)))
                 .subscribe();
     }
 

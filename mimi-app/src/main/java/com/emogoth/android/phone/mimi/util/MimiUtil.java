@@ -384,14 +384,7 @@ public class MimiUtil {
     }
 
     public static Single<Boolean> removeHistory(final boolean watched) {
-        return HistoryTableConnection.fetchHistory(watched)
-                .toFlowable()
-                .flatMapIterable((Function<List<History>, Iterable<History>>) histories -> histories)
-                .flatMap((Function<History, Flowable<History>>) history -> Flowable.just(history))
-                .doOnNext(history -> PostTableConnection.removeThread(history.getThreadId()))
-                .doOnNext(history -> ArchivedPostTableConnection.removeThread(history.getBoardName(), history.getThreadId()))
-                .toList()
-                .flatMap((Function<List<History>, Single<Boolean>>) booleans -> HistoryTableConnection.removeAllHistory(watched))
+        return HistoryTableConnection.removeAllHistory(watched)
                 .compose(DatabaseUtils.applySingleSchedulers());
     }
 

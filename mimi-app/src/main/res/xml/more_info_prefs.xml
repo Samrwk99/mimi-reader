@@ -97,6 +97,12 @@
             app:summary="@string/credit_maintainer_summary" />
         <Preference
             app:iconSpaceReserved="false"
+            app:key="@string/credit_samrwk99_pref"
+            app:persistent="false"
+            app:title="@string/credit_samrwk99_title"
+            app:summary="@string/credit_samrwk99_summary" />
+        <Preference
+            app:iconSpaceReserved="false"
             app:key="@string/credit_provenance_pref"
             app:persistent="false"
             app:title="@string/credit_provenance_title"
