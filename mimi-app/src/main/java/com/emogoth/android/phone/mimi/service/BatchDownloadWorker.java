@@ -46,6 +46,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -89,6 +90,7 @@ public final class BatchDownloadWorker extends Worker {
     // How many files may download ahead of the one being written to the folder.
     private static final int DOWNLOAD_LOOKAHEAD = MAX_PARALLEL_DOWNLOADS * 2;
     private static final String BATCH_CACHE_DIR = "batch_downloads";
+    static final long NO_FILE = -1L;
     private static final long QUICK_RETRY_DELAY_MILLIS = 2_000L;
     // Bound the worker's wait; the executor owns cleanup even if it takes longer to stop.
     private static final long SHUTDOWN_TIMEOUT_MILLIS = 5_000L;
@@ -239,6 +241,14 @@ public final class BatchDownloadWorker extends Worker {
         } catch (RuntimeException error) {
             Log.e(LOG_TAG, "Could not list download directory " + directoryUri, error);
             return retryOrFail(0, totalFiles);
+        }
+
+        if (useOriginalFilename) {
+            separateSameNames(selectedPosts, filenames, name -> {
+                final Uri uri = children.get(name);
+                final DocumentFile file = uri == null ? null : DocumentFile.fromSingleUri(context, uri);
+                return file == null ? NO_FILE : file.length();
+            });
         }
 
         final File galleryCacheDir = new File(context.getCacheDir(), GalleryViewModel.DOWNLOAD_DIR);
@@ -808,6 +818,43 @@ public final class BatchDownloadWorker extends Worker {
 
     private int getNotificationId() {
         return BASE_NOTIFICATION_ID + Math.abs(getId().hashCode() % 7000);
+    }
+
+    /** Looks up a file in the chosen folder. */
+    interface FolderFiles {
+        /** The size of the file with this name, or {@link #NO_FILE}. */
+        long length(String filename);
+    }
+
+    /**
+     * Many images share an original name such as "image.jpg". When that name already belongs to a
+     * different image, in this batch or in the folder, the site's own number is added to it, so
+     * neither replaces the other. Saving the same images again gives the same names.
+     */
+    static void separateSameNames(List<ChanPost> posts, List<String> filenames, FolderFiles folder) {
+        // Phone storage doesn't tell upper and lower case apart.
+        final Map<String, ChanPost> owners = new HashMap<>();
+        for (int i = 0; i < posts.size(); i++) {
+            final ChanPost post = posts.get(i);
+            String filename = filenames.get(i);
+            final ChanPost owner = owners.get(filename.toLowerCase(Locale.ROOT));
+            final long savedLength = folder.length(filename);
+            final boolean takenInBatch = owner != null && !isSameImage(owner, post);
+            final boolean takenInFolder = savedLength != NO_FILE
+                    && !isCompleteFile(savedLength, post.getFsize());
+            if (takenInBatch || takenInFolder) {
+                final int dot = filename.lastIndexOf('.');
+                final int end = dot > 0 ? dot : filename.length();
+                filename = filename.substring(0, end) + "-" + post.getTim() + filename.substring(end);
+                filenames.set(i, filename);
+            }
+            owners.put(filename.toLowerCase(Locale.ROOT), post);
+        }
+    }
+
+    private static boolean isSameImage(ChanPost first, ChanPost second) {
+        return first.getFsize() == second.getFsize()
+                && first.getMd5() != null && first.getMd5().equals(second.getMd5());
     }
 
     static String sanitizeFilename(String filename) {

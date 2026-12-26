@@ -1,10 +1,18 @@
 package com.emogoth.android.phone.mimi.service;
 
+import com.mimireader.chanlib.models.ChanPost;
+
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -188,6 +196,59 @@ public class BatchDownloadWorkerTest {
                 BatchDownloadWorker.temporaryFilename("download", ""));
         assertEquals("download.mimi-part",
                 BatchDownloadWorker.temporaryFilename("download", null));
+    }
+
+    @Test
+    public void differentImagesWithTheSameNameAreKeptApart() {
+        final List<ChanPost> posts = Arrays.asList(
+                image("111", 10, "a"), image("222", 20, "b"), image("333", 30, "c"));
+
+        assertEquals(Arrays.asList("image.jpg", "image-222.jpg", "IMAGE-333.jpg"),
+                namesFor(posts, Collections.emptyMap(), "image.jpg", "image.jpg", "IMAGE.jpg"));
+    }
+
+    @Test
+    public void imageAlreadyInTheFolderIsNotReplacedByADifferentOne() {
+        assertEquals(Collections.singletonList("image-222.jpg"),
+                namesFor(Collections.singletonList(image("222", 20, "b")),
+                        Collections.singletonMap("image.jpg", 10L), "image.jpg"));
+    }
+
+    @Test
+    public void savingTheSameImagesAgainGivesTheSameNames() {
+        final List<ChanPost> posts = Arrays.asList(image("111", 10, "a"), image("222", 20, "b"));
+        final List<String> first = namesFor(posts, Collections.emptyMap(), "image.jpg", "image.jpg");
+
+        final Map<String, Long> folder = new HashMap<>();
+        folder.put(first.get(0), 10L);
+        folder.put(first.get(1), 20L);
+
+        assertEquals(first, namesFor(posts, folder, "image.jpg", "image.jpg"));
+    }
+
+    @Test
+    public void namesThatDoNotClashAreLeftAlone() {
+        final List<ChanPost> posts = Arrays.asList(
+                image("111", 10, "a"), image("222", 20, "b"), image("333", 10, "a"));
+
+        // The last one is a repost of the first, so one copy is enough.
+        assertEquals(Arrays.asList("image.jpg", "photo", "image.jpg"),
+                namesFor(posts, Collections.emptyMap(), "image.jpg", "photo", "image.jpg"));
+    }
+
+    private static ChanPost image(String tim, int size, String md5) {
+        final ChanPost post = new ChanPost();
+        post.setTim(tim);
+        post.setFsize(size);
+        post.setMd5(md5);
+        return post;
+    }
+
+    private static List<String> namesFor(List<ChanPost> posts, Map<String, Long> folder, String... names) {
+        final List<String> filenames = new ArrayList<>(Arrays.asList(names));
+        BatchDownloadWorker.separateSameNames(posts, filenames,
+                name -> folder.getOrDefault(name, BatchDownloadWorker.NO_FILE));
+        return filenames;
     }
 
     private static final class RacingDirectory extends File {
