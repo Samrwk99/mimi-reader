@@ -33,6 +33,7 @@ import android.webkit.MimeTypeMap;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ViewSwitcher;
 
 import androidx.annotation.NonNull;
@@ -74,7 +75,10 @@ import com.emogoth.android.phone.mimi.site.engine.BrowserCheckException;
 import com.emogoth.android.phone.mimi.site.engine.Captcha;
 import com.emogoth.android.phone.mimi.site.engine.CaptchaAnswer;
 import com.emogoth.android.phone.mimi.site.engine.Draft;
+import com.emogoth.android.phone.mimi.site.engine.EngineType;
 import com.emogoth.android.phone.mimi.site.engine.PostRefusedException;
+import com.bumptech.glide.Glide;
+import com.emogoth.android.phone.mimi.site.engine.SiteEngine;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
@@ -107,6 +111,7 @@ public class PostFragment extends BottomSheetDialogFragment {
     private static final String EXTRA_SUBJECT = "subject";
     private static final String EXTRA_EMAIL = "email";
     private static final String EXTRA_FILE = "file";
+    private static final String EXTRA_MORE_FILES = "more_files";
 
     public static final int PICK_IMAGE = 2;
     private static final String CAPTCHA_DIALOG_TAG = "captcha_dialog";
@@ -159,6 +164,10 @@ public class PostFragment extends BottomSheetDialogFragment {
     private String spoilerValue = null;
 
     private String imagePath;
+    // Added sites can take several files in one post. These come after the first one.
+    private final ArrayList<String> morePaths = new ArrayList<>();
+    private LinearLayout moreFiles;
+    private TextView addFileButton;
     private Uri imageUri;
 
     @Override
@@ -332,6 +341,12 @@ public class PostFragment extends BottomSheetDialogFragment {
 
         clearImage = view.findViewById(R.id.clear_image);
         clearImage.setOnClickListener(v -> {
+            if (!morePaths.isEmpty()) {
+                deleteTemporaryAttachment(imagePath);
+                imagePath = morePaths.remove(0);
+                showAttachments();
+                return;
+            }
             cleanUpTempImage();
             clearAttachedImage();
         });
@@ -342,9 +357,16 @@ public class PostFragment extends BottomSheetDialogFragment {
         attachImageButton = view.findViewById(R.id.attach_image_button);
         attachImageButton.setOnClickListener(v -> pickImage());
         if (!TextUtils.isEmpty(imagePath) && new File(imagePath).isFile()) {
-            attachedImage.setImageURI(Uri.fromFile(new File(imagePath)));
+            if (!takesSeveralFiles()) attachedImage.setImageURI(Uri.fromFile(new File(imagePath)));
             attachedImageContainer.setVisibility(View.VISIBLE);
             attachImageButton.setVisibility(View.GONE);
+        }
+        moreFiles = view.findViewById(R.id.more_files);
+        addFileButton = view.findViewById(R.id.add_file_button);
+        addFileButton.setOnClickListener(v -> pickImage());
+        if (takesSeveralFiles()) {
+            attachImageButton.setText(R.string.attach_files);
+            showAttachments();
         }
         postError = view.findViewById(R.id.post_error);
         openSitePage = view.findViewById(R.id.open_site_page);
@@ -378,6 +400,12 @@ public class PostFragment extends BottomSheetDialogFragment {
             String[] mimetypes = {"image/*", "video/*"};
             intent.putExtra(Intent.EXTRA_MIME_TYPES, mimetypes);
         }
+        if (addedSite() != null) {
+            // What else is allowed differs from board to board, and the site says so when it isn't.
+            intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                    new String[]{"image/*", "video/*", "audio/*", "application/pdf"});
+        }
+        if (takesSeveralFiles()) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
 
         if (getActivity() != null && getActivity() instanceof MimiActivity) {
             startActivityForResult(Intent.createChooser(intent, getString(R.string.select_picture)), PICK_IMAGE);
@@ -389,7 +417,80 @@ public class PostFragment extends BottomSheetDialogFragment {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
+    /** Every added site but Futaba's lets one post have several files. */
+    private boolean takesSeveralFiles() {
+        final AddedSite site = addedSite();
+        return site != null && site.getConfig().getEngine() != EngineType.FUTABA;
+    }
+
+    /** Shows the first file as before, with any others in a list under it. */
+    private void showAttachments() {
+        if (moreFiles == null || !isAdded()) return;
+        final boolean attached = !TextUtils.isEmpty(imagePath) && new File(imagePath).isFile();
+        if (attached) showPreview(attachedImage, imagePath);
+        attachedImageContainer.setVisibility(attached ? View.VISIBLE : View.GONE);
+        attachImageButton.setVisibility(attached ? View.GONE : View.VISIBLE);
+        addFileButton.setVisibility(attached && takesSeveralFiles() ? View.VISIBLE : View.GONE);
+        moreFiles.removeAllViews();
+        for (String path : morePaths) {
+            final View row = getLayoutInflater().inflate(R.layout.attached_file_row, moreFiles, false);
+            final String fileName = new File(path).getName();
+            showPreview(row.findViewById(R.id.file_preview), path);
+            ((TextView) row.findViewById(R.id.file_title)).setText(fileName);
+            final View remove = row.findViewById(R.id.file_remove);
+            remove.setContentDescription(getString(R.string.remove_file, fileName));
+            remove.setOnClickListener(v -> {
+                deleteTemporaryAttachment(path);
+                morePaths.remove(path);
+                showAttachments();
+            });
+            moreFiles.addView(row);
+        }
+        moreFiles.setVisibility(morePaths.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** Glide reads only as much as fits the view, and takes a frame from a video. */
+    private void showPreview(ImageView view, String path) {
+        Glide.with(this).load(new File(path)).error(R.drawable.placeholder_image).into(view);
+    }
+
+    private void attachSeveral(Intent data) {
+        final List<Uri> picked = new ArrayList<>();
+        final android.content.ClipData clip = data.getClipData();
+        for (int i = 0; clip != null && i < clip.getItemCount(); i++) picked.add(clip.getItemAt(i).getUri());
+        if (picked.isEmpty() && data.getData() != null) picked.add(data.getData());
+        boolean failed = false;
+        for (Uri uri : picked) {
+            final String before = imagePath;
+            try {
+                copyDocumentFileLocally(uri);
+                if (!TextUtils.isEmpty(before) && !before.equals(imagePath)) {
+                    morePaths.add(imagePath);
+                    imagePath = before;
+                }
+            } catch (Exception e) {
+                imagePath = before;
+                failed = true;
+            }
+        }
+        if (failed) showPostError(getString(R.string.post_attempt_failed, "Could not read attachment"));
+        showAttachments();
+    }
+
+    private List<File> attachedFiles() {
+        final List<File> files = new ArrayList<>();
+        if (!TextUtils.isEmpty(imagePath)) files.add(new File(imagePath));
+        for (String path : morePaths) files.add(new File(path));
+        return files;
+    }
+
     private void clearAttachedImage() {
+        morePaths.clear();
+        if (moreFiles != null) {
+            moreFiles.removeAllViews();
+            moreFiles.setVisibility(View.GONE);
+            addFileButton.setVisibility(View.GONE);
+        }
         imagePath = null;
         attachedImageContainer.setVisibility(View.GONE);
         attachImageButton.setVisibility(View.VISIBLE);
@@ -434,6 +535,7 @@ public class PostFragment extends BottomSheetDialogFragment {
 
     public void cleanUpTempImage() {
         deleteTemporaryAttachment(imagePath);
+        for (String path : morePaths) deleteTemporaryAttachment(path);
     }
 
     private void deleteTemporaryAttachment(String path) {
@@ -608,6 +710,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         outState.putString(EXTRA_EMAIL, email);
         outState.putString(EXTRA_NAME, name);
         outState.putString(EXTRA_FILE, imagePath);
+        outState.putStringArrayList(EXTRA_MORE_FILES, new ArrayList<>(morePaths));
 
         outState.putBoolean(Extras.EXTRAS_POST_NEW, isNewPost);
 
@@ -628,6 +731,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         state.putString(EXTRA_EMAIL, email);
         state.putString(EXTRA_NAME, name);
         state.putString(EXTRA_FILE, imagePath);
+        state.putStringArrayList(EXTRA_MORE_FILES, new ArrayList<>(morePaths));
 
         state.putString("post_flag", selectedFlag);
         state.putString("post_spoiler", spoilerValue);
@@ -669,12 +773,19 @@ public class PostFragment extends BottomSheetDialogFragment {
         selectedFlag = bundle.getString("post_flag");
         spoilerValue = bundle.getString("post_spoiler");
         imagePath = bundle.getString(EXTRA_FILE, null);
+        morePaths.clear();
+        final List<String> saved = bundle.getStringArrayList(EXTRA_MORE_FILES);
+        if (saved != null) morePaths.addAll(saved);
     }
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == PICK_IMAGE && resultCode == android.app.Activity.RESULT_OK && data != null) {
+            if (takesSeveralFiles()) {
+                attachSeveral(data);
+                return;
+            }
             imageUri = data.getData();
 
             final String previousImage = imagePath;
@@ -844,7 +955,15 @@ public class PostFragment extends BottomSheetDialogFragment {
         final String board = BoardName.path(boardName);
         final long thread = isNewPost ? 0 : threadId;
         RxUtil.safeUnsubscribe(siteQuestion);
-        siteQuestion = Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).captcha(board, thread))
+        final int fileCount = attachedFiles().size();
+        siteQuestion = Single.fromCallable(() -> {
+                    final SiteEngine engine = site.engine(HttpClientFactory.getInstance().getClient());
+                    final Captcha captcha = engine.captcha(board, thread);
+                    // Said now, so no captcha is solved for a post the board can't take.
+                    final String problem = captcha instanceof Captcha.Page ? null : engine.fileProblem(board, thread, fileCount);
+                    if (problem != null) throw new PostRefusedException(problem, null);
+                    return captcha;
+                })
                 .compose(DatabaseUtils.applySingleSchedulers())
                 .subscribe(this::showSiteQuestion, error -> {
                     setSending(false);
@@ -875,13 +994,15 @@ public class PostFragment extends BottomSheetDialogFragment {
         if (site == null || !isAdded() || submission == null || submission.isSending()) return;
         saveFormData();
         postError.setVisibility(View.GONE);
-        final File file = TextUtils.isEmpty(imagePath) ? null : new File(imagePath);
-        if (file != null && !file.isFile()) {
-            showPostError(getString(R.string.post_attempt_failed, "Attachment is no longer available"));
-            return;
+        final List<File> files = attachedFiles();
+        for (File file : files) {
+            if (!file.isFile()) {
+                showPostError(getString(R.string.post_attempt_failed, "Attachment is no longer available"));
+                return;
+            }
         }
         final Draft draft = new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
-                orEmpty(subject), orEmpty(comment), deletePassword(), file, spoilerValue != null);
+                orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null);
         submission.submit(Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).post(draft, answer)));
         if (postListener != null) postListener.onStartPost();
     }

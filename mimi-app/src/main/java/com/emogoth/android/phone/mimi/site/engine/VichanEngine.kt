@@ -14,6 +14,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.io.IOException
 import java.net.URLDecoder
+import retrofit2.HttpException
 
 /**
  * vichan and everything built from it: lainchan, infinity (8kun) and heavily changed ones such as
@@ -30,7 +31,9 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     @Volatile
     private var form: PostForm? = null
 
-    override fun boards(): List<ChanBoard> {
+    override fun boards(): List<ChanBoard> = findBoards().filter { it.name !in COLLECTIONS[config.id].orEmpty() }
+
+    private fun findBoards(): List<ChanBoard> {
         if (config.id == EIGHT_KUN) {
             return http.json(http.url("boards-top20.json")).let { json ->
                 val list = json.asList().ifEmpty { json.asObjectOrNull()?.list("boards").orEmpty() }
@@ -42,12 +45,12 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         }
         // Small sites only list their boards in the bar at the top of each page.
         val home = try {
-            boardLinks(http.page("${http.address}/".toHttpUrl()))
+            boardLinks(http, http.page("${http.address}/".toHttpUrl()))
         } catch (e: BrowserCheckException) {
             throw e
         } catch (e: IOException) {
             emptyList()
-        } catch (e: retrofit2.HttpException) {
+        } catch (e: HttpException) {
             emptyList()
         }
         val first = config.boards.firstOrNull()
@@ -55,25 +58,65 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     }
 
     override fun catalog(board: String): List<ChanPost> {
-        val pages = http.json(http.url(board, "catalog.json"))
+        val pages = try {
+            http.json(http.url(board, "catalog.json"))
+        } catch (e: HttpException) {
+            if (e.code() != 404) throw e
+            return pageInstead(e) { VichanPages.catalog(http.page(http.url(board, "catalog.html"))) }
+        }
         learnFileAddresses(board)
-        return pages.asList().mapNotNull { it.asObjectOrNull() }
-                .flatMap { it.objects("threads") }
-                .mapNotNull { post(board, it) }
+        val threads = pages.asList().mapNotNull { it.asObjectOrNull() }.flatMap { it.objects("threads") }
+        val posts = threads.mapNotNull { post(board, it) }
+        if (threads.any(::leavesOutFile)) {
+            val thumbs = orEmpty { VichanPages.thumbnails(http.page(http.url(board, "catalog.html"))) }
+            val incomplete = threads.filter(::leavesOutFile).map { it.long("no") }.toSet()
+            posts.filter { it.no in incomplete }.forEach { post -> thumbs[post.no]?.let { SiteFiles.attach(post, listOf(it)) } }
+        }
+        return posts
+    }
+
+    /** A file was described without the name the site saved it under. */
+    private fun leavesOutFile(json: JsonObject) = json.text("ext") != null && json.text("tim") == null &&
+            json.text("ext")?.endsWith("deleted") == false && !json.flag("filedeleted")
+
+    /** For sites without the data feed. When the page is missing too, the first error stands. */
+    private fun pageInstead(error: HttpException, read: () -> List<ChanPost>): List<ChanPost> = try {
+        read().ifEmpty { throw error }
+    } catch (e: HttpException) {
+        throw error
+    }
+
+    private fun <T> orEmpty(read: () -> Map<Long, T>): Map<Long, T> = try {
+        read()
+    } catch (e: IOException) {
+        emptyMap()
+    } catch (e: HttpException) {
+        emptyMap()
     }
 
     override fun thread(board: String, threadId: Long): List<ChanPost> {
         val folder = config.threadFolder
         val json = try {
             http.json(http.url(board, folder, "$threadId.json"))
-        } catch (e: retrofit2.HttpException) {
+        } catch (e: HttpException) {
             // Before the board page was read, the folder is only a guess.
             learnFileAddresses(board)
-            if (e.code() != 404 || config.threadFolder == folder) throw e
+            if (e.code() != 404) throw e
+            if (config.threadFolder == folder) {
+                return pageInstead(e) { VichanPages.thread(http.page(threadUrl(board, threadId).toHttpUrl()), threadId) }
+            }
             http.json(http.url(board, config.threadFolder, "$threadId.json"))
         }
         learnFileAddresses(board)
-        return json.asObjectOrNull()?.objects("posts").orEmpty().mapNotNull { post(board, it) }
+        val entries = json.asObjectOrNull()?.objects("posts").orEmpty()
+        val posts = entries.mapNotNull { post(board, it) }
+        if (entries.any(::leavesOutFile)) {
+            val files = orEmpty { VichanPages.files(http.page(threadUrl(board, threadId).toHttpUrl()), threadId) }
+            val incomplete = entries.filter(::leavesOutFile).map { it.long("no") }.toSet()
+            posts.filter { it.no in incomplete }
+                    .forEach { post -> files[post.no]?.takeIf { it.isNotEmpty() }?.let { SiteFiles.attach(post, it) } }
+        }
+        return posts
     }
 
     override fun threadUrl(board: String, threadId: Long): String =
@@ -97,7 +140,8 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         post.isSticky = json.flag("sticky")
         post.isClosed = json.flag("locked")
         post.replies = json.int("replies")
-        val files = (listOf(json) + json.objects("extra_files") + json.objects("additional_files"))
+        // Newer versions list every file under "files" and leave the post itself without one.
+        val files = (listOf(json) + json.objects("extra_files") + json.objects("additional_files") + json.objects("files"))
                 .mapNotNull { file(board, it) }.distinctBy { it.url }
         // Some sites count only pictures in replies, and leave the first post's out.
         post.images = json.int("images") + json.int("omitted_images")
@@ -122,12 +166,15 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         }
         val video = ext.lowercase() in VIDEO
         val image = ext.lowercase() in IMAGE
+        val filePath = json.text("file_path")?.takeIf { it.startsWith("/") }
+        val thumbPath = json.text("thumb_path")?.takeIf { it.startsWith("/") }
         val thumb = when {
+            thumbPath != null -> http.resolve(thumbPath)
             json.int("tn_w") <= 0 && json.int("tn_h") <= 0 && !video && !image -> ""
             video -> address(config.thumbHost, true, ".jpg")
             else -> address(config.thumbHost, true, config.thumbExt.ifEmpty { ext })
         }
-        return SiteFile(address(config.fileHost, false, ext), thumb,
+        return SiteFile(filePath?.let(http::resolve) ?: address(config.fileHost, false, ext), thumb,
                 plain(json.text("filename")).removeSuffix(ext), ext, json.int("fsize"), json.int("w"), json.int("h"),
                 json.int("tn_w"), json.int("tn_h"), json.flag("spoiler"))
     }
@@ -167,7 +214,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     // ---- posting
 
     private class PostForm(val board: String, val threadId: Long, val url: String, val action: String,
-                           val fields: Map<String, String>, val fileField: String?, val textField: String?,
+                           val fields: Map<String, String>, val fileFields: List<String>, val textField: String?,
                            val hasSpoiler: Boolean)
 
     override fun captcha(board: String, threadId: Long): Captcha {
@@ -179,9 +226,6 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
 
         widget(element, url)?.let { return it }
         CAPTCHA_SCRIPT.find(element.html())?.destructured?.let { (provider, letters) -> return picture(provider, letters) }
-        if (config.id == EIGHT_KUN && captchaDemanded(board)) {
-            return picture("/8chan-captcha/entrypoint.php", "abcdefghijklmnopqrstuvwxyz")
-        }
         element.selectFirst("input[name=simple_spam]")?.let { input ->
             val question = input.closest("tr")?.selectFirst("th")?.text()
             return Captcha.Text("simple_spam", null, question, Long.MAX_VALUE)
@@ -224,11 +268,31 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
             }
         }
         val files = element.select("input[type=file][name]").map { it.attr("name") }
-        return PostForm(board, threadId, url, element.absUrl("action").ifEmpty { http.resolve("/post.php") }, fields,
-                files.firstOrNull { !it.contains("url") },
+        var action = element.absUrl("action").ifEmpty { http.resolve("/post.php") }
+        if (config.id == EIGHT_KUN) {
+            // What the site's own scripts change before they send the form.
+            action = "$EIGHT_KUN_POSTING/post.php"
+            fields.remove("nojs")
+            fields["domain_name_post"] = EIGHT_KUN
+        }
+        return PostForm(board, threadId, url, action, fields,
+                fileFields(files.filterNot { it.contains("url") }, element.html()),
                 element.selectFirst("textarea[name=body]")?.attr("name"),
                 element.selectFirst("input[name=spoiler]") != null)
     }
+
+    /** What the site calls each file. Its own scripts name them "file", "file2", "file3" and so on. */
+    private fun fileFields(inputs: List<String>, form: String): List<String> {
+        val most = FILE_SELECTOR.find(form)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return when {
+            inputs.size > 1 || most < 1 -> inputs.distinct()
+            inputs.isEmpty() -> inputs
+            else -> (1..most.coerceAtMost(MAX_FILES)).map { if (it == 1) "file" else "file$it" }
+        }
+    }
+
+    override fun maxFiles(board: String, threadId: Long): Int? =
+            form?.takeIf { it.board == board && it.threadId == threadId }?.fileFields?.size
 
     override fun post(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt {
         val form = this.form?.takeIf { it.board == draft.board && it.threadId == draft.threadId }
@@ -251,9 +315,9 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
 
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
         fields.forEach { (name, value) -> body.addFormDataPart(name, value) }
-        draft.file?.let {
-            val field = form.fileField ?: throw refused(draft.board, "This board doesn't accept files")
-            body.addFormDataPart(field, it.name, it.asRequestBody(mimeType(it.name).toMediaTypeOrNull()))
+        draft.files.forEachIndexed { index, file ->
+            val field = form.fileFields.getOrNull(index) ?: throw PostRefusedException(tooManyFiles(form.fileFields.size))
+            body.addFormDataPart(field, file.name, file.asRequestBody(mimeType(file.name).toMediaTypeOrNull()))
         }
         val reply = http.send(form.action.toHttpUrl(), body.build(), form.url)
         return receipt(draft, reply)
@@ -274,6 +338,11 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
 
     private fun receipt(draft: Draft, reply: Reply): PostingProtocol.Receipt {
         val json = reply.json.asObjectOrNull()
+        if (config.id == EIGHT_KUN && (EIGHT_KUN_CHECK.containsMatchIn(reply.text)
+                        || json?.text("error")?.contains("captcha", ignoreCase = true) == true)) {
+            throw PostRefusedException("8kun asks everyone for a captcha once a day. Open its page, solve it, then send again.",
+                    "$EIGHT_KUN_POSTING/captcha-post.php")
+        }
         if (json == null) {
             val message = org.jsoup.Jsoup.parse(reply.text).select("h1 ~ h2, h2").firstOrNull()?.text()
             throw if (reply.code != 200 || !message.isNullOrBlank()) refused(draft.board, message) else PostUnconfirmedException()
@@ -292,10 +361,19 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
 
     companion object {
         const val EIGHT_KUN = "8kun.top"
+        const val EIGHT_KUN_FILES = "https://nerv.8kun.top"
+        private const val EIGHT_KUN_POSTING = "https://sys.8kun.top"
+        private val EIGHT_KUN_CHECK = Regex("^\\s*\\{\"(?:captcha|k_n_m_n|hcaptcha|popcaptcha)\"\\s*:\\s*true")
+
+        // Pages that look like boards but show threads from all of them, which can't be opened there.
+        private val COLLECTIONS = mapOf("leftypol.org" to setOf("sfw", "alt"),
+                "sushigirl.cafe" to setOf("kaitensushi", "chat"))
 
         private val VIDEO = setOf(".webm", ".mp4", ".mov", ".ogv", ".m4v")
         private val IMAGE = setOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".jfif")
         private val YOUTUBE_ID = Regex("(?:youtube(?:-nocookie)?\\.com/(?:embed/|watch\\?v=|v/)|youtu\\.be/|ytimg\\.com/vi/|youtube\\.com/vi/)([A-Za-z0-9_-]{11})")
+        private const val MAX_FILES = 20
+        private val FILE_SELECTOR = Regex("init_file_selector\\(\\s*(\\d+)")
         private val CAPTCHA_SCRIPT = Regex("load_captcha\\(\\s*[\"']([^\"']+)[\"']\\s*,\\s*[\"']([^\"']*)[\"']")
         private val INLINE_IMAGE = Regex("data:image/[a-z+]+;base64,([A-Za-z0-9+/=\\s]+)")
         private val THREAD_AND_POST = Regex("/(?:res|thread)/(\\d+)[^#]*(?:#q?(\\d+))?")
@@ -306,11 +384,33 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                 ".cf-turnstile[data-sitekey]" to Captcha.Provider.TURNSTILE,
                 ".g-recaptcha[data-sitekey]" to Captcha.Provider.RECAPTCHA)
         private val NOT_BOARDS = setOf("mod.php", "static", "stylesheets", "inc", "user", "users", "banners", "js",
-                "faq", "rules", "search", "all", "about", "news", "recent", "account", "login", "register", "wiki")
+                "faq", "rules", "overboard", "ukko", "search", "all", "about", "news", "recent", "account", "login", "register", "wiki")
+
+        /** Also looks at the pages inside [home], because some front pages keep their menu in one. */
+        internal fun boardLinks(http: SiteHttp, home: Document): List<ChanBoard> {
+            val own = boardLinks(home)
+            if (own.isNotEmpty()) return own
+            return home.select("frame[src], iframe[src]").asSequence()
+                    .mapNotNull { it.absUrl("src").toHttpUrlOrNull() }
+                    .filter { origin(it) == http.address }.distinct().take(3)
+                    .map { frame ->
+                        try {
+                            boardLinks(http.page(frame))
+                        } catch (e: IOException) {
+                            emptyList()
+                        } catch (e: HttpException) {
+                            emptyList()
+                        }
+                    }.maxByOrNull { it.size }.orEmpty()
+        }
 
         internal fun boardLinks(page: Document): List<ChanBoard> {
             val bars = page.select(".boardlist a[href], .boardlist-container a[href], nav a[href], #boardlist a[href]")
-            val links = bars.ifEmpty { page.select("a[href]") }
+            // A menu can also hold nothing but help pages and the like.
+            return boardsIn(bars, page).ifEmpty { boardsIn(page.select("a[href]"), page) }
+        }
+
+        private fun boardsIn(links: List<Element>, page: Document): List<ChanBoard> {
             val site = page.location().toHttpUrlOrNull() ?: return emptyList()
             val boards = LinkedHashMap<String, ChanBoard>()
             for (link in links) {
@@ -318,7 +418,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                 if (target.host.removePrefix("www.") != site.host.removePrefix("www.")) continue
                 val name = BOARD_LINK.find(target.encodedPath)?.groupValues?.get(1)?.let { URLDecoder.decode(it, "UTF-8") } ?: continue
                 if (name.lowercase() in NOT_BOARDS || name.contains('@') || name.length > 32) continue
-                val title = link.attr("title").ifBlank { link.text().trim('/', ' ') }
+                val title = link.attr("title").ifBlank { link.text().trim('/', ' ').removePrefix("$name/ - ") }
                 if (name !in boards) {
                     boards[name] = ChanBoard().also {
                         it.name = name
@@ -354,7 +454,12 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                 if (ext.lowercase() in IMAGE) endings += ext to "." + thumbUrl.pathSegments.last().substringAfterLast('.')
             }
             if (fileHost == null || thumbHost == null) return config
-            val changed = endings.firstOrNull { (own, shown) -> !own.equals(shown, ignoreCase = true) }?.second
+            // The page links to full files on the site itself, but only the thumbnail host has them.
+            if (config.id == EIGHT_KUN) fileHost = thumbHost
+            // One odd thumbnail doesn't make a rule: at least half must have the other ending.
+            val changed = endings.filter { (own, shown) -> !own.equals(shown, ignoreCase = true) }
+                    .groupingBy { it.second }.eachCount().maxByOrNull { it.value }?.key
+                    ?.takeIf { other -> endings.filter { !it.first.equals(other, ignoreCase = true) }.let { it.count { pair -> pair.second == other } * 2 >= it.size } }
             return config.copy(
                     fileHost = if (fileHost == config.address) "" else fileHost,
                     thumbHost = if (thumbHost == config.address) "" else thumbHost,

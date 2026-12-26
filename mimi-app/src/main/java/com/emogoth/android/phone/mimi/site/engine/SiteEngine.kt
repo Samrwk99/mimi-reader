@@ -17,7 +17,7 @@ class Draft(
         val subject: String,
         val comment: String,
         val password: String,
-        val file: File? = null,
+        val files: List<File> = emptyList(),
         val spoiler: Boolean = false)
 
 /** What a site asks for before it accepts a post. The user always answers it. */
@@ -75,6 +75,19 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
     fun formUrl(board: String, threadId: Long): String = if (threadId > 0) threadUrl(board, threadId) else boardUrl(board)
 
     abstract fun captcha(board: String, threadId: Long): Captcha
+
+    /** How many files one post can have, asked right after [captcha]. Null when the site didn't say. */
+    open fun maxFiles(board: String, threadId: Long): Int? = null
+
+    protected fun tooManyFiles(most: Int): String = when (most) {
+        0 -> "This board doesn't accept files."
+        1 -> "This board only takes one file per post."
+        else -> "This board only takes $most files per post."
+    }
+
+    /** What to tell the user before asking for a captcha, or null when [count] files are fine. */
+    fun fileProblem(board: String, threadId: Long, count: Int): String? =
+            maxFiles(board, threadId)?.takeIf { count > it }?.let(::tooManyFiles)
 
     abstract fun post(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt
 

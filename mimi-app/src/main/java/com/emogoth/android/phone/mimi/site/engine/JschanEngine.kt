@@ -6,6 +6,7 @@ import com.emogoth.android.phone.mimi.site.TextRules
 import com.google.gson.JsonObject
 import com.mimireader.chanlib.models.ChanBoard
 import com.mimireader.chanlib.models.ChanPost
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
@@ -23,6 +24,8 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                         val settings = it.obj("settings")
                         board(uri, settings?.text("name"), settings?.flag("sfw") == true)
                     }
+                    // Only other sites were listed, so take the boards the front page links to.
+                    .ifEmpty { VichanEngine.boardLinks(http.page(http.url("index.html"))) }
 
     override fun catalog(board: String): List<ChanPost> =
             http.json(http.url(board, "catalog.json")).asList().mapNotNull { it.asObjectOrNull() }
@@ -71,9 +74,13 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         val hash = json.text("hash")
         val name = json.text("filename") ?: "${hash ?: return null}$ext"
         val sizes = json.obj("geometry")
-        val thumb = if (json.flag("hasThumb") && hash != null) {
-            http.url("file", "thumb", hash + (json.text("thumbextension") ?: ".jpg")).toString()
-        } else ""
+        val thumbExt = json.text("thumbextension") ?: ".jpg"
+        val thumb = when {
+            !json.flag("hasThumb") || hash == null -> ""
+            // Some sites turn moving pictures into short videos. Lists can only show pictures.
+            thumbExt == ".webm" || thumbExt == ".mp4" -> if (ext.lowercase() in MOVING) http.url("file", name).toString() else ""
+            else -> http.url("file", "thumb", hash + thumbExt).toString()
+        }
         return SiteFile(http.url("file", name).toString(), thumb,
                 plain(json.text("originalFilename")).removeSuffix(ext), ext, json.int("size"),
                 sizes?.int("width") ?: 0, sizes?.int("height") ?: 0, sizes?.int("thumbwidth") ?: 0, sizes?.int("thumbheight") ?: 0,
@@ -82,8 +89,16 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
 
     // ---- posting
 
+    // The board whose settings were read last, with the files it takes per post.
+    @Volatile
+    private var most: Pair<String, Int>? = null
+
+    override fun maxFiles(board: String, threadId: Long): Int? = most?.takeIf { it.first == board }?.second
+
     override fun captcha(board: String, threadId: Long): Captcha {
-        val mode = http.json(http.url(board, "settings.json")).asObjectOrNull()?.int("captchaMode") ?: 0
+        val settings = http.json(http.url(board, "settings.json")).asObjectOrNull()
+        most = settings?.takeIf { it.has("maxFiles") }?.let { board to it.int("maxFiles") }
+        val mode = settings?.int("captchaMode") ?: 0
         val needed = captchaDemanded(board) || mode >= 2 || mode == 1 && threadId <= 0
         if (!needed) return Captcha.None
         val image = http.bytes(http.url("captcha"))
@@ -93,12 +108,18 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         // Text captchas are wide. A square one is a grid of small pictures to choose from.
         if (bounds.outWidth <= 0) return Captcha.Page(formUrl(board, threadId))
         if (bounds.outWidth >= bounds.outHeight * 3 / 2) return Captcha.Text("", image, null, expires)
-        val page = http.page(http.url("captcha.html"))
-        val tiles = page.select("input[type=checkbox][name=captcha]").size
-        val size = sqrt(tiles.toDouble()).toInt()
-        if (size < 2 || size * size != tiles) return Captcha.Page(formUrl(board, threadId))
-        val question = page.body().text().trim().ifEmpty { null }
-        return Captcha.Grid("", image, size, question, expires)
+        // Depending on the version, the tiles are on a page of their own or in the reply form.
+        for (address in listOf(http.url("captcha.html").toString(), formUrl(board, threadId))) {
+            val page = http.page(address.toHttpUrl())
+            val form = page.selectFirst("form[action$=/post]:has(input[type=checkbox][name=captcha])")
+            val tiles = (form ?: page).select("input[type=checkbox][name=captcha]")
+            val size = sqrt(tiles.size.toDouble()).toInt()
+            if (size < 2 || size * size != tiles.size) continue
+            val question = if (form == null) page.body().text() else tiles.first()?.closest(".row, section")
+                    ?.select("span, p, div")?.map { it.ownText().trim() }?.firstOrNull { it.length > MIN_QUESTION }.orEmpty()
+            return Captcha.Grid("", image, size, question.trim().ifEmpty { null }, expires)
+        }
+        return Captcha.Page(formUrl(board, threadId))
     }
 
     override fun post(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt {
@@ -110,8 +131,8 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         if (draft.email.isNotEmpty()) body.addFormDataPart("email", draft.email)
         if (draft.subject.isNotEmpty()) body.addFormDataPart("subject", draft.subject)
         answer?.values?.forEach { body.addFormDataPart("captcha", it) }
-        draft.file?.let {
-            if (draft.spoiler) body.addFormDataPart("spoiler_all", "true")
+        if (draft.spoiler && draft.files.isNotEmpty()) body.addFormDataPart("spoiler_all", "true")
+        draft.files.forEach {
             body.addFormDataPart("file", it.name, it.asRequestBody(mimeType(it.name).toMediaTypeOrNull()))
         }
         // The header asks for data instead of a page.
@@ -139,6 +160,9 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     }
 
     private companion object {
+        val MOVING = setOf(".gif", ".apng", ".webp", ".png")
+        // Longer than a heading such as "Captcha".
+        const val MIN_QUESTION = 12
         const val CAPTCHA_MILLIS = 5 * 60 * 1000L
     }
 }

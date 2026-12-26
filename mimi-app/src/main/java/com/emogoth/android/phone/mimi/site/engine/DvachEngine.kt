@@ -8,6 +8,7 @@ import com.mimireader.chanlib.models.ChanPost
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import retrofit2.HttpException
 
 /** 2ch.su, the Russian board also called Dvach. */
 class DvachEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http) {
@@ -65,6 +66,8 @@ class DvachEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http)
 
     // ---- posting
 
+    override fun maxFiles(board: String, threadId: Long): Int = MAX_FILES
+
     override fun captcha(board: String, threadId: Long): Captcha {
         val settings = http.json(http.url("api", "captcha", "settings", board)).asObjectOrNull()
         if (settings != null && settings.has("enabled") && !settings.flag("enabled")) return Captcha.None
@@ -72,7 +75,13 @@ class DvachEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http)
                 ?: return Captcha.Page(formUrl(board, threadId))
         val url = http.url("api", "captcha", TYPE, "id").newBuilder().addQueryParameter("board", board)
         if (threadId > 0) url.addQueryParameter("thread", threadId.toString())
-        val json = http.json(url.build()).asObjectOrNull()
+        val json = try {
+            http.json(url.build()).asObjectOrNull()
+        } catch (e: HttpException) {
+            // The site now has a captcha of its own making that only its own page can show.
+            if (e.code() != 404) throw e
+            return Captcha.Page(formUrl(board, threadId))
+        }
         when (json?.int("result")) {
             // Not needed for this user right now.
             2, 3 -> return Captcha.None
@@ -99,7 +108,7 @@ class DvachEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http)
             body.addFormDataPart("${TYPE}_id", answer.id)
             body.addFormDataPart("${TYPE}_value", answer.values.firstOrNull().orEmpty().trim())
         }
-        draft.file?.let { body.addFormDataPart("file[]", it.name, it.asRequestBody(mimeType(it.name).toMediaTypeOrNull())) }
+        draft.files.forEach { body.addFormDataPart("file[]", it.name, it.asRequestBody(mimeType(it.name).toMediaTypeOrNull())) }
         val reply = http.send(http.url("user", "posting").newBuilder().addQueryParameter("nc", "1").build(), body.build(),
                 formUrl(draft.board, draft.threadId))
         val json = reply.json.asObjectOrNull() ?: throw if (reply.code == 200) PostUnconfirmedException()
@@ -112,5 +121,6 @@ class DvachEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http)
 
     private companion object {
         const val TYPE = "2chcaptcha"
+        const val MAX_FILES = 4
     }
 }

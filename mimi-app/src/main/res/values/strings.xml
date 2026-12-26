@@ -362,6 +362,9 @@
 
     <string name="unknown_error">Something went wrong!</string>
     <string name="attach_image">Attach Image</string>
+    <string name="attach_files">Attach files</string>
+    <string name="add_another_file">Add another file</string>
+    <string name="remove_file">Remove %1$s</string>
     <string name="image_info">Image Info</string>
     <string name="ok">OK</string>
 

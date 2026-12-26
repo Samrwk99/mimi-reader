@@ -169,6 +169,24 @@
                     </FrameLayout>
                 </FrameLayout>
 
+                <LinearLayout
+                    android:id="@+id/more_files"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone" />
+
+                <androidx.appcompat.widget.AppCompatTextView
+                    android:id="@+id/add_file_button"
+                    style="?defaultSubtextColor"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:layout_marginLeft="8dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center"
+                    android:text="@string/add_another_file"
+                    android:visibility="gone" />
+
             </LinearLayout>
 
         </ScrollView>

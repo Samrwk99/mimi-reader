@@ -37,6 +37,9 @@ class Reply(val code: Int, val text: String, val json: JsonElement?)
 /** Requests to one site. Every call blocks, so none may run on the main thread. */
 class SiteHttp(private val client: OkHttpClient, private val siteId: String, val address: String) {
 
+    // Some sites close a waiting connection without telling. Reading again does no harm.
+    private val reader = client.newBuilder().retryOnConnectionFailure(true).build()
+
     // Uploads take longer than the short limits that suit reading.
     private val sender = client.newBuilder()
             .callTimeout(SEND_TIMEOUT_MINUTES, TimeUnit.MINUTES)
@@ -51,7 +54,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
     fun resolve(link: String): String = "$address/".toHttpUrl().resolve(link)?.toString() ?: link
 
     fun json(url: HttpUrl): JsonElement {
-        client.newCall(get(url).header("Accept", "application/json, */*;q=0.5").build()).execute().use { response ->
+        reader.newCall(get(url).header("Accept", "application/json, */*;q=0.5").build()).execute().use { response ->
             val body = response.body?.string().orEmpty()
             requireAnswer(response, body, url, wantsData = true)
             return parseOrNull(body) ?: throw InvalidApiResponseException("Not valid data: $url")
@@ -59,7 +62,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
     }
 
     fun page(url: HttpUrl, charset: Charset = Charsets.UTF_8): Document {
-        client.newCall(get(url).build()).execute().use { response ->
+        reader.newCall(get(url).build()).execute().use { response ->
             val body = response.body?.bytes()?.toString(charset).orEmpty()
             requireAnswer(response, body, url, wantsData = false)
             return Jsoup.parse(body, response.request.url.toString())
@@ -67,7 +70,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
     }
 
     fun bytes(url: HttpUrl): ByteArray {
-        client.newCall(get(url).build()).execute().use { response ->
+        reader.newCall(get(url).build()).execute().use { response ->
             val body = response.body?.bytes() ?: ByteArray(0)
             val type = response.header("Content-Type").orEmpty()
             if (!response.isSuccessful || type.startsWith("text/html")) {
@@ -90,6 +93,9 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
             return Reply(response.code, text, parseOrNull(text))
         }
     }
+
+    fun cookie(name: String): String? =
+            client.cookieJar.loadForRequest(address.toHttpUrl()).firstOrNull { it.name == name }?.value?.ifEmpty { null }
 
     fun setCookie(name: String, value: String, url: HttpUrl) {
         client.cookieJar.saveFromResponse(url,
@@ -116,13 +122,15 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
     companion object {
         private const val SEND_TIMEOUT_MINUTES = 3L
         private val CHECK_SIGNS = listOf("cf-challenge", "challenge-platform", "just a moment", "checking your browser",
-                "verify you are human", "powblock", "mcchallenge", "ddos-guard", "enable javascript and cookies")
+                "verify you are human", "powblock", "mcchallenge", "ddos-guard", "enable javascript and cookies", "making sure you&#39;re not a bot", "making sure you're not a bot")
+        // Cloudflare adds this to ordinary pages too, so it says nothing about a check.
+        private const val HARMLESS_SCRIPT = "challenge-platform/scripts/jsd"
 
         /** Recognises the pages Cloudflare and similar services put in front of a site. */
         internal fun looksLikeCheck(code: Int, body: String): Boolean {
             val start = body.trimStart()
             if (!start.startsWith("<") || code !in listOf(200, 401, 403, 429, 503)) return false
-            val text = start.take(20_000).lowercase(Locale.ROOT)
+            val text = start.take(20_000).lowercase(Locale.ROOT).replace(HARMLESS_SCRIPT, "")
             // A real board page can mention any of these in a post, so a 200 needs a page with no posts.
             if (code == 200 && ("<form" in text && "post" in text)) return false
             return CHECK_SIGNS.any { it in text }

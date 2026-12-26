@@ -122,7 +122,7 @@ class VichanEngineTest {
         <input type="submit" name="post" value="New Reply"><input type="submit" name="delete" value="Delete"></form>"""
 
     private fun draft(threadId: Long = 10, file: File? = null) =
-            Draft("b", threadId, "me", "sage", "topic", "hello λ", "secret", file, spoiler = file != null)
+            Draft("b", threadId, "me", "sage", "topic", "hello λ", "secret", listOfNotNull(file), spoiler = file != null)
 
     @Test
     fun repliesThroughTheSitesOwnForm() {

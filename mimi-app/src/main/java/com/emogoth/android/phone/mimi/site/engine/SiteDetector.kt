@@ -47,11 +47,16 @@ class SiteDetector(private val client: OkHttpClient) {
 
         val typedBoard = typedUrl.pathSegments.firstOrNull { it.isNotEmpty() && !it.contains('.') }
                 ?.takeUnless { id == FUTABA_ID }
-        val names = (listOfNotNull(typedBoard) + home?.let { VichanEngine.boardLinks(it).map { board -> board.name } }.orEmpty())
+        // Some sites open one of their boards instead of a front page.
+        val landedBoard = home?.location()?.toHttpUrlOrNull()?.pathSegments
+                ?.takeIf { it.size == 2 && it[0].isNotEmpty() && it[1] in listOf("", "index.html") }?.first()
+                ?.takeUnless { id == FUTABA_ID }
+        val names = (listOfNotNull(typedBoard, landedBoard) + home?.let { VichanEngine.boardLinks(http, it).map { board -> board.name } }.orEmpty())
                 .distinct()
         val type = KNOWN[id]?.engine ?: known?.engine ?: probe(http, names) ?: throw UnknownEngineException()
         val futabaBoard = if (id == FUTABA_ID) futabaBoard(typedUrl) else null
-        val config = SiteConfig(id, type, address, listOfNotNull(typedBoard ?: futabaBoard),
+        val config = SiteConfig(id, type, address, listOfNotNull(typedBoard ?: futabaBoard ?: landedBoard),
+                fileHost = KNOWN[id]?.files.orEmpty(), thumbHost = KNOWN[id]?.files.orEmpty(),
                 thumbExt = KNOWN[id]?.thumbExt.orEmpty())
 
         val engine = create(config, http)
@@ -91,6 +96,10 @@ class SiteDetector(private val client: OkHttpClient) {
             val catalog = answer(http, http.url(board, "catalog.json").toString()) ?: continue
             engineOf(catalog)?.let { return it }
         }
+        // vichan with the data feed switched off.
+        for (board in boards.take(MAX_BOARD_TRIES)) {
+            if (orNull { VichanPages.isBoard(http.page(http.url(board, "index.html"))) } == true) return EngineType.VICHAN
+        }
         return null
     }
 
@@ -105,14 +114,15 @@ class SiteDetector(private val client: OkHttpClient) {
         null
     }
 
-    private class Known(val engine: EngineType, val address: String? = null, val thumbExt: String = "")
+    private class Known(val engine: EngineType, val address: String? = null, val thumbExt: String = "",
+                        val files: String = "")
 
     companion object {
         const val FUTABA_ID = "2chan.net"
         private const val MAX_BOARD_TRIES = 4
 
         private val KNOWN = mapOf(
-                "8kun.top" to Known(EngineType.VICHAN),
+                "8kun.top" to Known(EngineType.VICHAN, "https://8kun.top", files = VichanEngine.EIGHT_KUN_FILES),
                 "wizchan.org" to Known(EngineType.VICHAN),
                 "soyjak.st" to Known(EngineType.VICHAN),
                 "lainchan.org" to Known(EngineType.VICHAN, thumbExt = ".png"),

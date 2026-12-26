@@ -170,7 +170,8 @@ public class HttpClientFactory {
                 .connectionPool(new ConnectionPool(5, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS))
                 .retryOnConnectionFailure(false)
                 .addNetworkInterceptor(headerInterceptor())
-                .addNetworkInterceptor(webIdentity);
+                .addNetworkInterceptor(webIdentity)
+                .addNetworkInterceptor(new HttpsRedirects());
 
         if (BuildConfig.DEBUG) {
             builder.addNetworkInterceptor(loggingInterceptor());

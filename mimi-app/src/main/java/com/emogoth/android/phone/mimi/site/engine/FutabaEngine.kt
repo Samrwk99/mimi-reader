@@ -95,6 +95,8 @@ class FutabaEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     @Volatile
     private var form: Form? = null
 
+    override fun maxFiles(board: String, threadId: Long): Int = 1
+
     override fun captcha(board: String, threadId: Long): Captcha {
         val url = formUrl(board, threadId)
         val element = http.page(url.toHttpUrl(), JAPANESE).selectFirst("form#fm, form[action*=futaba.php][enctype]")
@@ -127,7 +129,7 @@ class FutabaEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
             body.addPart(Headers.headersOf("Content-Disposition", "form-data; name=\"$name\""),
                     encode(value).toRequestBody(null))
         }
-        draft.file?.let { body.addFormDataPart("upfile", it.name, it.asRequestBody(mimeType(it.name).toMediaTypeOrNull())) }
+        draft.files.firstOrNull()?.let { body.addFormDataPart("upfile", it.name, it.asRequestBody(mimeType(it.name).toMediaTypeOrNull())) }
         val url = base(draft.board).newBuilder().addPathSegment("futaba.php").addQueryParameter("guid", "on").build()
         return receipt(draft, http.send(url, body.build(), form.url, charset = JAPANESE))
     }

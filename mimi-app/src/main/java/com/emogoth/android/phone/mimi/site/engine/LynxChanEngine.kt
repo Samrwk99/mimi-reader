@@ -98,20 +98,69 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
 
     // ---- posting
 
+    // The board whose page was read last, with the files it takes per post.
+    @Volatile
+    private var most: Pair<String, Int>? = null
+
+    override fun maxFiles(board: String, threadId: Long): Int? = most?.takeIf { it.first == board }?.second
+
+    private fun rememberMost(board: String, json: JsonObject?) {
+        most = json?.int("maxFileCount")?.takeIf { it > 0 }?.let { board to it }
+    }
+
     override fun captcha(board: String, threadId: Long): Captcha {
         val needed = captchaDemanded(board) || if (threadId > 0) {
-            http.json(http.url(board, "res", "$threadId.json")).asObjectOrNull()?.flag("captcha") == true
+            val json = http.json(http.url(board, "res", "$threadId.json")).asObjectOrNull()
+            rememberMost(board, json)
+            json?.flag("captcha") == true
         } else {
             val json = http.json(http.url(board, "1.json")).asObjectOrNull()
+            rememberMost(board, json)
             json != null && (json.int("captchaMode") > 0 || json.flag("globalCaptcha") || json.flag("captcha"))
         }
         if (!needed) return Captcha.None
         // The site ties the picture to a cookie, so the answer alone is enough to send back.
-        val image = http.bytes(http.resolve("/captcha.js?d=${System.currentTimeMillis()}").toHttpUrl())
+        val address = http.resolve("/captcha.js").toHttpUrl().newBuilder()
+        if (old) address.addQueryParameter("forceNew", "1").addQueryParameter("boardUri", board)
+        val image = http.bytes(address.addQueryParameter("d", System.currentTimeMillis().toString()).build())
         return Captcha.Text("", image, null, System.currentTimeMillis() + CAPTCHA_MILLIS)
     }
 
+    /** Endchan still runs a version from before posts were sent as forms. */
+    private val old = config.id.startsWith("endchan.")
+
+    private fun postOld(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt {
+        val page = formUrl(draft.board, draft.threadId)
+        fun send(action: String, body: OldLynxChanPost) = http.send(http.resolve("/.api/$action").toHttpUrl(), body, page)
+        val captchaId = answer?.let { http.cookie("captchaid") }
+        if (answer != null) {
+            val solved = send("solveCaptcha", OldLynxChanPost(captchaId, http.cookie("bypass"), JsonObject().apply {
+                addProperty("captchaId", captchaId)
+                addProperty("boardUri", draft.board)
+                addProperty("answer", answer.values.firstOrNull().orEmpty().trim())
+            }))
+            // Nothing was posted yet, so a wrong answer is safe to try again.
+            if (solved.json.asObjectOrNull()?.text("status") != "ok") {
+                throw refused(draft.board, "The captcha answer wasn't accepted. Please try again.")
+            }
+        }
+        val parameters = JsonObject().apply {
+            addProperty("boardUri", draft.board)
+            if (draft.threadId > 0) addProperty("threadId", draft.threadId.toString())
+            captchaId?.let { addProperty("captcha", it) }
+            if (draft.name.isNotEmpty()) addProperty("name", draft.name)
+            addProperty("email", draft.email)
+            addProperty("subject", draft.subject)
+            addProperty("message", draft.comment)
+            addProperty("password", draft.password.take(OLD_MAX_PASSWORD))
+            addProperty("spoiler", draft.spoiler)
+        }
+        return receipt(draft, send(if (draft.threadId > 0) "replyThread" else "newThread",
+                OldLynxChanPost(captchaId, http.cookie("bypass"), parameters, draft.files, draft.spoiler)))
+    }
+
     override fun post(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt {
+        if (old) return postOld(draft, answer)
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("boardUri", draft.board)
                 .addFormDataPart("message", draft.comment)
@@ -122,7 +171,7 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
         if (draft.subject.isNotEmpty()) body.addFormDataPart("subject", draft.subject)
         if (draft.spoiler) body.addFormDataPart("spoiler", "true")
         answer?.values?.firstOrNull()?.let { body.addFormDataPart("captcha", it.trim()) }
-        draft.file?.let {
+        draft.files.forEach {
             val type = mimeType(it.name)
             body.addFormDataPart("fileSha256", sha256(it))
             body.addFormDataPart("fileMime", type)
@@ -171,6 +220,7 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
 
     private companion object {
         const val THUMB_SIZE = 220f
+        const val OLD_MAX_PASSWORD = 8
         const val CAPTCHA_MILLIS = 5 * 60 * 1000L
         // The site cuts longer ones off by itself, which would make deleting fail later.
         const val MAX_PASSWORD = 8
