@@ -53,9 +53,11 @@ class GalleryActivity2 : AppCompatActivity() {
 
         const val EXTRA_SELECTED_ITEMS = "selected_items_list"
         const val EXTRA_FROM_REPLY = "from_reply"
+        // False when opened from the catalog, where the thread may be open in another tab.
+        private const val EXTRA_SCROLL_THREAD = "scroll_thread"
 
         @JvmStatic
-        fun start(context: Context, galleryType: Int, postId: Long, boardPath: String, threadId: Long, postIds: LongArray = LongArray(0)) {
+        fun start(context: Context, galleryType: Int, postId: Long, boardPath: String, threadId: Long, postIds: LongArray = LongArray(0), scrollThread: Boolean = true) {
             val args = Bundle()
 
             args.putInt(Extras.EXTRAS_GALLERY_TYPE, galleryType)
@@ -67,6 +69,8 @@ class GalleryActivity2 : AppCompatActivity() {
                 args.putLongArray(Extras.EXTRAS_POST_LIST, postIds)
                 args.putBoolean(EXTRA_FROM_REPLY, true)
             }
+
+            args.putBoolean(EXTRA_SCROLL_THREAD, scrollThread)
 
             val intent = Intent(context, GalleryActivity2::class.java)
             intent.putExtras(args)
@@ -158,7 +162,7 @@ class GalleryActivity2 : AppCompatActivity() {
                 }, { Log.w(LOG_TAG, "Could not check for new posts", it) })
     }
 
-    private fun showPager(galleryItems: List<GalleryItem>, position: Int, savedState: Boolean, fullScreen: Boolean = false) {
+    private fun showPager(galleryItems: List<GalleryItem>, position: Int, savedState: Boolean, fullScreen: Boolean = false, openedFromGrid: Boolean = false) {
         val gp = (if (galleryPager == null) {
             val g = GalleryPager(this)
             val params = CoordinatorLayout.LayoutParams(CoordinatorLayout.LayoutParams.MATCH_PARENT, CoordinatorLayout.LayoutParams.MATCH_PARENT)
@@ -187,9 +191,14 @@ class GalleryActivity2 : AppCompatActivity() {
         }
 
         val fromReply = intent.extras?.getBoolean(EXTRA_FROM_REPLY, false) ?: false
-        if (MimiPrefs.scrollThreadWithGallery(this) && !fromReply) {
+        val scrollThread = intent.extras?.getBoolean(EXTRA_SCROLL_THREAD, true) ?: true
+        if (MimiPrefs.scrollThreadWithGallery(this) && !fromReply && scrollThread) {
+            // The first page is the image that was tapped, so the thread is already in place.
+            var opening = !openedFromGrid
             gp.pageChangeCallback = { pos ->
-                if (pos >= 0) {
+                if (opening) {
+                    opening = false
+                } else if (pos >= 0) {
                     val intent = Intent()
                     intent.setAction(GalleryScrollReceiver.createIntentFilter(viewModel.boardName, viewModel.threadId))
                     intent.putExtra(SCROLL_ID_FLAG, galleryItems[pos].id)
@@ -276,7 +285,7 @@ class GalleryActivity2 : AppCompatActivity() {
         gg.itemClicked = { _: View, item: GalleryItem ->
             val items = gg.items
             val pos = items.indexOf(item)
-            showPager(items, pos, false)
+            showPager(items, pos, false, openedFromGrid = true)
         }
 
         switchMenu(GALLERY_TYPE_GRID, menu)

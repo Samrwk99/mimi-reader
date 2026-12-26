@@ -38,6 +38,14 @@ public class MimiRecyclerView extends RecyclerView {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        // Posts can arrive while a tab is sliding past. The tab then came back with its list still
+        // waiting to be laid out and nothing asking for it, so the thread stayed blank until touched.
+        if (isLayoutRequested()) requestLayout();
+    }
+
+    @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         try {
             super.onLayout(changed, l, t, r, b);

@@ -359,7 +359,7 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                 viewHolder.thumbUrl.setAspectRatioEnabled(false);
             }
             viewHolder.thumbUrl.setVisibility(View.VISIBLE);
-            viewHolder.thumbUrl.setOnClickListener(v -> GalleryActivity2.start(v.getContext(), GalleryActivity2.GALLERY_TYPE_PAGER, 0, boardName, threadId, new long[0]));
+            viewHolder.thumbUrl.setOnClickListener(v -> GalleryActivity2.start(v.getContext(), GalleryActivity2.GALLERY_TYPE_PAGER, 0, boardName, threadId, new long[0], false));
 
             final String url;
             if (!imageSpoilersEnabled) {

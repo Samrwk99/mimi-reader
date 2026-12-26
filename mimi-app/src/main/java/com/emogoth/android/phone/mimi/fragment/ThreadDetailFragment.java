@@ -19,6 +19,7 @@ package com.emogoth.android.phone.mimi.fragment;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -306,7 +307,12 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
         setupRepliesDialog();
         if (getActivity() instanceof ThumbnailClickListener) {
-            threadListAdapter.setOnThumbnailClickListener((ThumbnailClickListener) getActivity());
+            final ThumbnailClickListener listener = (ThumbnailClickListener) getActivity();
+            threadListAdapter.setOnThumbnailClickListener((posts, threadId, position, boardName) -> {
+                // Coming back has to show this image again, even if the thread was still loading.
+                startPositionPending = false;
+                listener.onThumbnailClick(posts, threadId, position, boardName);
+            });
         }
 
         recyclerView.setAdapter(threadListAdapter);
@@ -677,6 +683,10 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 @Override
                 public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                     super.onScrolled(recyclerView, dx, dy);
+                    if (layoutManager.findFirstVisibleItemPosition() > 0) {
+                        // The scroll bar, search and "bottom" move the list without dragging it.
+                        startPositionPending = false;
+                    }
                     final int lastPos = viewModel.lastReadPos();
                     final int currentPos = layoutManager.findFirstVisibleItemPosition() - 1;
                     if (currentPos > lastPos) {
@@ -1296,9 +1306,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             if (getUserVisibleHint()) {
                 if (currentThread != null) {
                     final int index = MimiUtil.findPostPositionById(id, currentThread.getPosts());
-                    // Only follow the gallery to posts that are off screen. The post that was just
-                    // tapped is already visible, so opening it shouldn't move the thread.
-                    if (index >= 0 && recyclerView != null && !isPostVisible(index)) {
+                    // Only follow the gallery to images that aren't on screen already.
+                    if (index >= 0 && recyclerView != null && !isImageVisible(index)) {
                         scrollListToPosition(recyclerView, index);
                     }
                 }
@@ -1377,10 +1386,13 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         }
     }
 
-    private boolean isPostVisible(int position) {
-        return layoutManager != null
-                && position >= layoutManager.findFirstVisibleItemPosition()
-                && position <= layoutManager.findLastVisibleItemPosition();
+    /** Whether a post's whole thumbnail can be seen. Seeing only part of the post isn't enough. */
+    private boolean isImageVisible(int position) {
+        final View post = layoutManager == null ? null : layoutManager.findViewByPosition(position);
+        final View thumbnail = post == null ? null : post.findViewById(R.id.thumbnail);
+        final Rect visible = new Rect();
+        return thumbnail != null && thumbnail.getGlobalVisibleRect(visible)
+                && visible.height() >= thumbnail.getHeight();
     }
 
     private void scrollListToPosition(RecyclerView recyclerView, int position) {

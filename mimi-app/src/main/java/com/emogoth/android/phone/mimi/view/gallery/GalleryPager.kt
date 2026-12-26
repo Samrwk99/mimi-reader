@@ -69,10 +69,11 @@ class GalleryPager @JvmOverloads constructor(
         }
         set(value) {
             galleryViewModel?.prioritizeDownloads(value)
-            try {
-                pager.post { pager.layoutManager?.scrollToPosition(value) }
-            } catch (e: Exception) {
-                Log.e(LOG_TAG, "Error getting gallery position", e)
+            if (value >= 0) {
+                // Set before the first layout. Moving afterwards would show the first file for a
+                // moment, and whoever follows the gallery would go to the top of the thread.
+                pagerPosition = value
+                pager.scrollToPosition(value)
             }
         }
     var postId: Long = -1
