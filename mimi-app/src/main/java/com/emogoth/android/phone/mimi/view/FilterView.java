@@ -108,7 +108,7 @@ public class FilterView extends LinearLayout implements View.OnClickListener {
     private void loadBoards() {
         if (getContext() != null) {
             final int orderId = MimiUtil.getBoardOrder();
-            fetchBoardsSubscription = BoardTableConnection.fetchBoards(orderId)
+            fetchBoardsSubscription = BoardTableConnection.fetchBoards(boardName, orderId)
                     .onErrorReturn(throwable -> {
                         Log.w(LOG_TAG, "Error fetching boards", throwable);
                         return new ArrayList<>();

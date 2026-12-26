@@ -286,5 +286,13 @@
 
     </LinearLayout>
 
+    <ViewStub
+        android:id="@+id/extra_files_stub"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@+id/content_container"
+        android:inflatedId="@+id/extra_files"
+        android:layout="@layout/extra_files_row" />
+
 </RelativeLayout>
 

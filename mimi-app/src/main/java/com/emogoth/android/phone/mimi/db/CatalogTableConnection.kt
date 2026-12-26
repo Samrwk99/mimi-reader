@@ -1,6 +1,5 @@
 package com.emogoth.android.phone.mimi.db
 
-import com.emogoth.android.phone.mimi.db.MimiDatabase.Companion.getInstance
 import com.emogoth.android.phone.mimi.db.models.CatalogPost
 import com.mimireader.chanlib.models.ChanCatalog
 import com.mimireader.chanlib.models.ChanPost
@@ -11,7 +10,8 @@ object CatalogTableConnection {
     val LOG_TAG = CatalogTableConnection::class.java.simpleName
     @JvmStatic
     fun fetchPosts(boardName: String): Single<List<CatalogPost>> {
-        return getInstance()!!.catalog().getAll(boardName).firstOrError()
+        return SiteStorage.forBoard(boardName)?.catalog()?.getAll(boardName)?.firstOrError()
+                ?: Single.just(emptyList())
     }
 
     @JvmStatic
@@ -37,7 +37,8 @@ object CatalogTableConnection {
             for (i in posts.indices) {
                 catalogPosts.add(CatalogPost(boardName, posts[i]))
             }
-            val resultsList = getInstance()!!.catalog().replace(boardName, catalogPosts)
+            val catalogDao = SiteStorage.forBoard(boardName)?.catalog() ?: return@singleOnIo false
+            val resultsList = catalogDao.replace(boardName, catalogPosts)
             var success = true
             for (value in resultsList) {
                 if (success) {
@@ -51,7 +52,7 @@ object CatalogTableConnection {
     @JvmStatic
     fun removeThread(boardName: String, threadId: Long): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val catalogDao = getInstance()?.catalog() ?: return@singleOnIo false
+            val catalogDao = SiteStorage.forBoard(boardName)?.catalog() ?: return@singleOnIo false
             catalogDao.removeThread(boardName, threadId)
             true
         }
@@ -60,7 +61,7 @@ object CatalogTableConnection {
     @JvmStatic
     fun clear(boardName: String): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val catalogDao = getInstance()?.catalog() ?: return@singleOnIo false
+            val catalogDao = SiteStorage.forBoard(boardName)?.catalog() ?: return@singleOnIo false
             catalogDao.clear(boardName)
             true
         }

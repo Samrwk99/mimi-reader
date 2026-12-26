@@ -72,6 +72,8 @@ public class HttpClientFactory {
     private OkHttpClient galleryClient;
     private SharedPrefsCookiePersistor cookiePersistor;
     private final ApiRequestLimiter apiRequestLimiter = new ApiRequestLimiter();
+    private final SiteRequestLimiter siteRequestLimiter = new SiteRequestLimiter();
+    private final WebIdentity webIdentity = new WebIdentity();
     private final MediaRateLimitInterceptor mediaRateLimiter = new MediaRateLimitInterceptor();
 
     private String defaultUserAgent;
@@ -118,7 +120,8 @@ public class HttpClientFactory {
                 .readTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .callTimeout(API_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .addNetworkInterceptor(apiRequestLimiter);
+                .addNetworkInterceptor(apiRequestLimiter)
+                .addInterceptor(siteRequestLimiter);
 
         final OkHttpClient.Builder downloadBuilder = commonBuilder(jar)
                 .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -163,10 +166,11 @@ public class HttpClientFactory {
 
     private OkHttpClient.Builder commonBuilder(PersistentCookieJar jar) {
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
-                .cookieJar(jar)
+                .cookieJar(new WebCookies(jar))
                 .connectionPool(new ConnectionPool(5, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS))
                 .retryOnConnectionFailure(false)
-                .addNetworkInterceptor(headerInterceptor());
+                .addNetworkInterceptor(headerInterceptor())
+                .addNetworkInterceptor(webIdentity);
 
         if (BuildConfig.DEBUG) {
             builder.addNetworkInterceptor(loggingInterceptor());

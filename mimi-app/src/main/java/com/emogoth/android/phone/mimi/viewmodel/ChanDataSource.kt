@@ -10,7 +10,7 @@ import com.emogoth.android.phone.mimi.db.PostTableConnection
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection
 import com.emogoth.android.phone.mimi.db.models.Archive
 import com.emogoth.android.phone.mimi.db.models.ArchivedPost
-import com.emogoth.android.phone.mimi.fourchan.FourChanConnector
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.ArchivesManager
 import com.emogoth.android.phone.mimi.util.HttpClientFactory
 import com.emogoth.android.phone.mimi.util.MimiUtil
@@ -34,15 +34,19 @@ open class ChanDataSource {
     private val TAG = ChanDataSource::class.java.simpleName
 
     var userPosts = ArrayList<Long>()
-    private val chanConnector: ChanConnector = FourChanConnector.Builder()
-            .setCacheDirectory(MimiUtil.getInstance().cacheDir)
-            .setEndpoint(FourChanConnector.getDefaultEndpoint())
-            .setPostEndpoint(FourChanConnector.getDefaultPostEndpoint())
-            .setClient(HttpClientFactory.getInstance().client)
-            .build<ChanConnector>()
+    // 4chan's is kept, because building it takes a moment. The other sites keep their own.
+    private val fourChan: ChanConnector by lazy { Sites.FOURCHAN.connector(HttpClientFactory.getInstance().client) }
+
+    /** Looked up when the request starts, so a removed site is an ordinary error and not a crash. */
+    private fun <T> request(boardName: String, call: (ChanConnector) -> Single<T>): Single<T> {
+        return Single.defer {
+            val site = Sites.of(boardName)
+            call(if (site === Sites.FOURCHAN) fourChan else site.connector(HttpClientFactory.getInstance().client))
+        }
+    }
 
     fun watchThread(boardName: String, threadId: Long): Flowable<ChanThread> {
-        return PostTableConnection.watchThread(threadId)
+        return PostTableConnection.watchThread(boardName, threadId)
                 // Room re-sends this list when any thread is saved. Rows get new ids when a thread is
                 // replaced, so equal ids mean nothing changed and parsing it all again is wasted work.
                 .distinctUntilChanged { old, new ->
@@ -93,7 +97,7 @@ open class ChanDataSource {
      */
     @JvmOverloads
     fun fetchThread(boardName: String, threadId: Long, size: Int = 0, opened: Boolean = false): Single<ChanThread> {
-        return chanConnector.fetchThread(boardName, threadId, ChanConnector.CACHE_DEFAULT)
+        return request(boardName) { it.fetchThread(boardName, threadId, ChanConnector.CACHE_DEFAULT) }
                 .onErrorResumeNext { throwable: Throwable -> fetchArchivesOrError(boardName, threadId, throwable).first(ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), throwable)) }
                 .flatMap { chanThread ->
                     shouldSave(boardName, threadId, opened).flatMap { save ->
@@ -128,7 +132,7 @@ open class ChanDataSource {
             return Single.just(chanThread)
         }
 
-        return HistoryTableConnection.keepLatest(SAVED_THREADS, threadId)
+        return HistoryTableConnection.keepLatest(SAVED_THREADS, boardName, threadId)
                 .flatMap {
                     HistoryTableConnection.putHistory(
                             boardName,
@@ -166,7 +170,7 @@ open class ChanDataSource {
         if (NetworkError.from(throwable).kind != NetworkError.Kind.NOT_FOUND) {
             Log.e(TAG, "An exception occurred while trying to fetch thread [/$boardName/$threadId]")
 
-            return PostTableConnection.fetchThread(threadId)
+            return PostTableConnection.fetchThread(boardName, threadId)
                     .map(PostTableConnection.mapDbPostsToChanThread(boardName, threadId))
                     .map {
                         ErrorChanThread(it, throwable) as ChanThread
@@ -211,7 +215,7 @@ open class ChanDataSource {
     }
 
     fun fetchCatalog(boardName: String): Single<ChanCatalog> {
-        return chanConnector.fetchCatalog(boardName)
+        return request(boardName) { it.fetchCatalog(boardName) }
                 .doOnSuccess { catalog ->
                     // Save a copy in the background; showing the board doesn't need to wait for it.
                     val copy = ChanCatalog()
@@ -242,7 +246,7 @@ open class ChanDataSource {
         val name = archive.name
         val url = String.format("%s://%s/_/api/chan/thread/?board=%s&num=%d", protocol, domain, boardName, threadId)
         Log.v(TAG, "Archive URL: $url")
-        return chanConnector.fetchArchivedThread(boardName, threadId, name, domain, url)
+        return request(boardName) { it.fetchArchivedThread(boardName, threadId, name, domain, url) }
     }
 
 }

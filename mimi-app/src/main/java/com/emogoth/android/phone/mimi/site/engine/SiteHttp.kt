@@ -1,0 +1,141 @@
+package com.emogoth.android.phone.mimi.site.engine
+
+import com.emogoth.android.phone.mimi.util.InvalidApiResponseException
+import com.google.gson.JsonElement
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
+import okhttp3.CacheControl
+import okhttp3.Cookie
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import retrofit2.HttpException
+import java.io.IOException
+import java.nio.charset.Charset
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/** "https://example.org", with the port only when it is an unusual one. */
+internal fun origin(url: HttpUrl): String = url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().trimEnd('/')
+
+/** The site answered with a page that checks the browser. The user has to pass it at [url]. */
+class BrowserCheckException(val siteId: String, val url: String) : IOException("$siteId wants to check your browser first") {
+    /** False once the check has been noted, so an old error can't bring it back. */
+    @Volatile
+    internal var counts = true
+}
+
+/** What a site said to a post. [json] is null when it answered with a web page. */
+class Reply(val code: Int, val text: String, val json: JsonElement?)
+
+/** Requests to one site. Every call blocks, so none may run on the main thread. */
+class SiteHttp(private val client: OkHttpClient, private val siteId: String, val address: String) {
+
+    // Uploads take longer than the short limits that suit reading.
+    private val sender = client.newBuilder()
+            .callTimeout(SEND_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+            .readTimeout(SEND_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+            .writeTimeout(SEND_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+            .build()
+
+    /** Builds an address on the site. Names such as "λ" are encoded. */
+    fun url(vararg segments: String): HttpUrl =
+            address.toHttpUrl().newBuilder().apply { segments.forEach { addPathSegment(it) } }.build()
+
+    fun resolve(link: String): String = "$address/".toHttpUrl().resolve(link)?.toString() ?: link
+
+    fun json(url: HttpUrl): JsonElement {
+        client.newCall(get(url).header("Accept", "application/json, */*;q=0.5").build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            requireAnswer(response, body, url, wantsData = true)
+            return parseOrNull(body) ?: throw InvalidApiResponseException("Not valid data: $url")
+        }
+    }
+
+    fun page(url: HttpUrl, charset: Charset = Charsets.UTF_8): Document {
+        client.newCall(get(url).build()).execute().use { response ->
+            val body = response.body?.bytes()?.toString(charset).orEmpty()
+            requireAnswer(response, body, url, wantsData = false)
+            return Jsoup.parse(body, response.request.url.toString())
+        }
+    }
+
+    fun bytes(url: HttpUrl): ByteArray {
+        client.newCall(get(url).build()).execute().use { response ->
+            val body = response.body?.bytes() ?: ByteArray(0)
+            val type = response.header("Content-Type").orEmpty()
+            if (!response.isSuccessful || type.startsWith("text/html")) {
+                requireAnswer(response, body.toString(Charsets.UTF_8), url, wantsData = true)
+            }
+            return body
+        }
+    }
+
+    /** Sends one post. Never repeated here, because the first try may have gone through. */
+    fun send(url: HttpUrl, body: RequestBody, referer: String, headers: Map<String, String> = emptyMap(),
+             charset: Charset = Charsets.UTF_8): Reply {
+        val request = Request.Builder().url(url).post(body)
+                .header("Referer", referer)
+                .header("Origin", address)
+        headers.forEach { (name, value) -> request.header(name, value) }
+        sender.newCall(request.build()).execute().use { response ->
+            val text = response.body?.bytes()?.toString(charset).orEmpty()
+            if (looksLikeCheck(response.code, text)) throw BrowserCheckException(siteId, referer)
+            return Reply(response.code, text, parseOrNull(text))
+        }
+    }
+
+    fun setCookie(name: String, value: String, url: HttpUrl) {
+        client.cookieJar.saveFromResponse(url,
+                listOf(Cookie.Builder().name(name).value(value).domain(url.host).path("/").build()))
+    }
+
+    // Asks the site whether a saved copy is still right, instead of trusting it for a while. Reply
+    // forms and captchas only work once, and a refresh should always show the newest posts.
+    private fun get(url: HttpUrl) = Request.Builder().url(url).header("Referer", "$address/")
+            .cacheControl(CacheControl.Builder().noCache().build())
+
+    private fun requireAnswer(response: Response, body: String, url: HttpUrl, wantsData: Boolean) {
+        val html = body.trimStart().startsWith("<")
+        if (looksLikeCheck(response.code, body)
+                || html && response.code == 403
+                || html && response.isSuccessful && wantsData) {
+            throw BrowserCheckException(siteId, url.toString())
+        }
+        if (!response.isSuccessful) {
+            throw HttpException(retrofit2.Response.error<Any>(response.code, "".toResponseBody(null)))
+        }
+    }
+
+    companion object {
+        private const val SEND_TIMEOUT_MINUTES = 3L
+        private val CHECK_SIGNS = listOf("cf-challenge", "challenge-platform", "just a moment", "checking your browser",
+                "verify you are human", "powblock", "mcchallenge", "ddos-guard", "enable javascript and cookies")
+
+        /** Recognises the pages Cloudflare and similar services put in front of a site. */
+        internal fun looksLikeCheck(code: Int, body: String): Boolean {
+            val start = body.trimStart()
+            if (!start.startsWith("<") || code !in listOf(200, 401, 403, 429, 503)) return false
+            val text = start.take(20_000).lowercase(Locale.ROOT)
+            // A real board page can mention any of these in a post, so a 200 needs a page with no posts.
+            if (code == 200 && ("<form" in text && "post" in text)) return false
+            return CHECK_SIGNS.any { it in text }
+        }
+
+        internal fun parseOrNull(body: String): JsonElement? {
+            val start = body.trimStart().firstOrNull()
+            if (start != '{' && start != '[') return null
+            return try {
+                JsonParser.parseString(body)
+            } catch (e: JsonParseException) {
+                null
+            }
+        }
+    }
+}

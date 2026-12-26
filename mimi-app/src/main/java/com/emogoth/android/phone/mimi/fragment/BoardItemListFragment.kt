@@ -22,6 +22,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.emogoth.android.phone.mimi.BuildConfig
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.activity.MimiActivity
+import com.emogoth.android.phone.mimi.activity.SiteWindowActivity
 import com.emogoth.android.phone.mimi.adapter.BoardListAdapter
 import com.emogoth.android.phone.mimi.adapter.BoardListAdapter.OnBoardClickListener
 import com.emogoth.android.phone.mimi.app.MimiApplication
@@ -38,11 +39,16 @@ import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySingleSchedulers
 import com.emogoth.android.phone.mimi.db.MimiDatabase.Companion.getInstance
 import com.emogoth.android.phone.mimi.db.PostTableConnection
 import com.emogoth.android.phone.mimi.db.models.Board
-import com.emogoth.android.phone.mimi.fourchan.FourChanConnector
+import com.emogoth.android.phone.mimi.dialog.SiteListDialog
 import com.emogoth.android.phone.mimi.interfaces.BoardItemClickListener
 import com.emogoth.android.phone.mimi.interfaces.ContentInterface
 import com.emogoth.android.phone.mimi.interfaces.IToolbarContainer
 import com.emogoth.android.phone.mimi.interfaces.TabInterface
+import com.emogoth.android.phone.mimi.site.AddedSite
+import com.emogoth.android.phone.mimi.site.BoardName
+import com.emogoth.android.phone.mimi.site.Site
+import com.emogoth.android.phone.mimi.site.SiteChecks
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
@@ -116,6 +122,11 @@ class BoardItemListFragment
     private var editMode = false
     private var toolbar: Toolbar? = null
     private var chanConnector: ChanConnector? = null
+    private var shownSite: Site = Sites.FOURCHAN
+    private var reloadAfterCheck = false
+
+    /** A board name without a board, which still says which site's boards are meant. */
+    private val siteBoards: String get() = BoardName.of("", shownSite.id)
 
     private var itemTouchHelper: ItemTouchHelper? = null
     private var actionModeCallback: ActionMode.Callback? = null
@@ -280,14 +291,19 @@ class BoardItemListFragment
         }
 
         RxUtil.safeUnsubscribe(boardInfoSubscription)
-        val boardName = rawBoardName.replace("/".toRegex(), "").lowercase(Locale.ROOT).trim { it <= ' ' }
+        val site = shownSite
+        val typedName = rawBoardName.replace("/".toRegex(), "").trim { it <= ' ' }
+        val boardName = if (site is AddedSite) BoardName.of(typedName, site.id) else typedName.lowercase(Locale.ROOT)
         boardInfoSubscription = fetchBoard(boardName)
+                .flatMap { chanBoard: ChanBoard ->
+                    if (chanBoard.isEmpty && site is AddedSite) addUnlistedBoard(site, boardName) else Single.just(chanBoard)
+                }
                 .flatMap { chanBoard: ChanBoard ->
                     if (chanBoard.isEmpty) Single.error(NoSuchElementException(boardName)) else setBoardVisibility(chanBoard, true)
                 }
                 .flatMap { _ ->
                     val orderId = MimiUtil.getBoardOrder()
-                    fetchBoards(orderId)
+                    fetchBoards(siteBoards, orderId)
                 }
                 .flatMap { boards: List<Board> -> Single.just(convertBoardDbModelsToChanBoards(boards)) }
                 .onErrorReturn { Collections.emptyList() }
@@ -298,13 +314,46 @@ class BoardItemListFragment
                         if (manageBoardsMenuItem != null) {
                             manageBoardsMenuItem?.isEnabled = true
                         }
+                    } else if (openSiteCheck()) {
+                        // Nothing was wrong with the name. The site wants its check passed first.
+                        return@subscribe
                     } else if (allBoards.isNotEmpty()) {
                         // A mistyped name shouldn't replace the whole list with an error.
-                        Toast.makeText(context ?: return@subscribe, getString(R.string.board_not_found, boardName), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context ?: return@subscribe, getString(R.string.board_not_found, BoardName.path(boardName)), Toast.LENGTH_SHORT).show()
                     } else {
                         showError()
                     }
                 }
+    }
+
+    /** Many sites have boards that they don't list, so the board itself decides whether it exists. */
+    private fun addUnlistedBoard(site: AddedSite, boardName: String): Single<ChanBoard> {
+        val client = HttpClientFactory.getInstance().client
+        return Single.fromCallable { site.addBoard(client, BoardName.path(boardName)) }
+                .subscribeOn(Schedulers.io())
+                .flatMap { site.connector(client).fetchBoards() }
+                .flatMap { BoardTableConnection.saveBoards(it) }
+                .flatMap { fetchBoard(boardName) }
+    }
+
+    /** Shows the boards of the site chosen last, if that isn't the one on screen already. */
+    private fun showCurrentSite() {
+        val site = Sites.current
+        // The site's own entry is replaced when it is added again, so its name alone isn't enough.
+        if (site === shownSite) {
+            return
+        }
+        shownSite = site
+        RxUtil.safeUnsubscribe(boardInfoSubscription)
+        RxUtil.safeUnsubscribe(fetchBoardsSubscription)
+        RxUtil.safeUnsubscribe(watchDatabaseSubscription)
+        RxUtil.safeUnsubscribe(boardFetchDisposable)
+        dismissCachedContentWarning()
+        chanConnector = site.connector(HttpClientFactory.getInstance().client)
+        allBoards = emptyList()
+        displayBoards()
+        if (userVisibleHint) setupToolBar()
+        initDatabase()
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -312,6 +361,8 @@ class BoardItemListFragment
         if (activity == null) {
             return
         }
+        shownSite = Sites.current
+        childFragmentManager.setFragmentResultListener(SiteListDialog.CHANGED, viewLifecycleOwner) { _, _ -> showCurrentSite() }
         setupHeader(view)
         if (userVisibleHint) {
             initMenu()
@@ -342,12 +393,7 @@ class BoardItemListFragment
                     .subscribe()
             preferences.edit().putInt(getString(R.string.last_version_code_pref), BuildConfig.VERSION_CODE).apply()
         }
-        chanConnector = FourChanConnector.Builder()
-                .setCacheDirectory(MimiUtil.getInstance().cacheDir)
-                .setEndpoint(FourChanConnector.getDefaultEndpoint())
-                .setClient(HttpClientFactory.getInstance().client)
-                .setPostEndpoint(FourChanConnector.getDefaultPostEndpoint())
-                .build<ChanConnector>()
+        chanConnector = shownSite.connector(HttpClientFactory.getInstance().client)
         boardListAdapter?.boardClickListener = this
         initDatabase()
         getInstance()?.boards()?.getVisibleBoards()?.subscribe(object : Subscriber<List<Board>> {
@@ -375,13 +421,15 @@ class BoardItemListFragment
 
         val connector = chanConnector as ChanConnector
         RxUtil.safeUnsubscribe(initDatabaseDisposable)
-        initDatabaseDisposable = fetchBoards(MimiUtil.getBoardOrder())
+        initDatabaseDisposable = fetchBoards(siteBoards, MimiUtil.getBoardOrder())
                 .map { b: List<Board> -> convertBoardDbModelsToChanBoards(b) }
                 .flatMap {
                     if (it.isEmpty()) {
                         Log.d(LOG_TAG, "Fetching all boards for debug version")
-                        connector.fetchBoards()
+                        val saved = connector.fetchBoards()
                                 .flatMap { boards -> BoardTableConnection.saveBoards(boards).map { boards } }
+                        // Only 4chan has a shorter list to start with.
+                        if (shownSite.id != Sites.FOURCHAN_ID) saved else saved
                                 .toFlowable()
                                 .flatMapIterable { list -> list }
                                 .doOnNext { chanBoard: ChanBoard -> Log.d(LOG_TAG, "Setting visibility for " + chanBoard.title) }
@@ -403,7 +451,8 @@ class BoardItemListFragment
                 }) { throwable: Throwable? ->
                     Log.e(LOG_TAG, "Error while initializing database with boards", throwable)
                     watchDatabase()
-                    showError()
+                    // 4chan keeps its general message here. Other sites can need the user to do something.
+                    showError(throwable.takeIf { shownSite.id != Sites.FOURCHAN_ID })
                 }
     }
 
@@ -445,8 +494,17 @@ class BoardItemListFragment
                 })
     }
 
+    /** False when the site isn't waiting for a browser check. */
+    private fun openSiteCheck(): Boolean {
+        reloadAfterCheck = SiteWindowActivity.openCheck(context ?: return false, siteBoards)
+        return reloadAfterCheck
+    }
+
     /** The first load also decides which boards are visible, so it can't be skipped. */
     private fun reload() {
+        if (openSiteCheck()) {
+            return
+        }
         if (allBoards.isEmpty()) {
             initDatabase()
         } else {
@@ -457,7 +515,7 @@ class BoardItemListFragment
     private fun watchDatabase() {
         errorSwitcher?.displayedChildId = boardsList?.id ?: 0
         RxUtil.safeUnsubscribe(watchDatabaseSubscription)
-        watchDatabaseSubscription = observeBoards(MimiUtil.getBoardOrder())
+        watchDatabaseSubscription = observeBoards(shownSite.id, MimiUtil.getBoardOrder())
                 .first(emptyList())
                 .compose(applySingleSchedulers())
                 .subscribe { chanBoards: List<ChanBoard> ->
@@ -501,7 +559,7 @@ class BoardItemListFragment
         dismissCachedContentWarning()
         cachedContentSnackbar = rootView?.let {
             Snackbar.make(it, R.string.cached_content_warning, Snackbar.LENGTH_INDEFINITE)
-                    .setAction(R.string.retry) { loadBoards() }
+                    .setAction(R.string.retry) { reload() }
                     .also(Snackbar::show)
         }
         Log.w(LOG_TAG, "Showing cached boards after a recoverable refresh error", error)
@@ -559,7 +617,13 @@ class BoardItemListFragment
 
     override fun onResume() {
         super.onResume()
-        if (loadOnResume) {
+        val checkPassed = reloadAfterCheck && !SiteChecks.isWaiting(siteBoards)
+        reloadAfterCheck = false
+        if (shownSite !== Sites.current) {
+            // Chosen on another screen, or removed there.
+            loadOnResume = false
+            showCurrentSite()
+        } else if (loadOnResume || checkPassed) {
             loadOnResume = false
             initDatabase()
         }
@@ -717,7 +781,7 @@ class BoardItemListFragment
             MimiUtil.setBoardOrder(activity, orderType)
             errorSwitcher?.displayedChildId = boardsList?.id ?: 0
             RxUtil.safeUnsubscribe(fetchBoardsSubscription)
-            fetchBoardsSubscription = fetchBoards(orderType)
+            fetchBoardsSubscription = fetchBoards(siteBoards, orderType)
                     .flatMap { boards: List<Board> -> Single.just<List<ChanBoard>>(convertBoardDbModelsToChanBoards(boards)) }
                     .compose(applySingleSchedulers())
                     .subscribe { orderedBoards: List<ChanBoard> ->
@@ -789,7 +853,7 @@ class BoardItemListFragment
         if (activity is MimiActivity) {
             val activity = activity as MimiActivity?
             activity?.supportActionBar?.setTitle(R.string.app_name)
-            activity?.supportActionBar?.subtitle = null
+            activity?.supportActionBar?.subtitle = shownSite.name.takeIf { shownSite.id != Sites.FOURCHAN_ID }
         }
         toolbarSpinner = toolbar?.findViewById(R.id.board_spinner)
         if (toolbarSpinner != null) {
@@ -810,6 +874,9 @@ class BoardItemListFragment
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.refresh_menu -> reload()
+            R.id.image_boards_menu -> if (!childFragmentManager.isStateSaved) {
+                SiteListDialog().show(childFragmentManager, SiteListDialog.TAG)
+            }
             R.id.manage_boards_menu -> if (activity != null) {
                 activity?.startActionMode(actionMode)
             }

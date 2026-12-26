@@ -59,6 +59,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import com.emogoth.android.phone.mimi.BuildConfig;
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.MimiActivity;
+import com.emogoth.android.phone.mimi.activity.SiteWindowActivity;
 import com.emogoth.android.phone.mimi.activity.TabsActivity;
 import com.emogoth.android.phone.mimi.activity.WebActivity;
 import com.emogoth.android.phone.mimi.adapter.ThreadListAdapter;
@@ -78,6 +79,9 @@ import com.emogoth.android.phone.mimi.interfaces.TabEventListener;
 import com.emogoth.android.phone.mimi.interfaces.TabInterface;
 import com.emogoth.android.phone.mimi.interfaces.ThumbnailClickListener;
 import com.emogoth.android.phone.mimi.model.OutsideLink;
+import com.emogoth.android.phone.mimi.site.BoardName;
+import com.emogoth.android.phone.mimi.site.SiteChecks;
+import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.GalleryScrollReceiver;
 import com.emogoth.android.phone.mimi.util.LayoutType;
@@ -150,6 +154,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private int loaderId = LOADER_ID;
     private TextView closeMessageButton;
     private TextView retryMessageButton;
+    private boolean reloadAfterCheck;
     private SwipeRefreshLayout swipeRefreshLayout;
     private boolean createNewPostFragment = false;
     //    private boolean isWatched;
@@ -235,7 +240,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             }
 
         }
-        OpenThreads.opened(threadId);
+        OpenThreads.opened(boardName, threadId);
 
 //        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
 //        prefs.edit().remove(RefreshJobService.NOTIFICATIONS_KEY_THREAD_SIZE + "." + threadId).apply();
@@ -306,6 +311,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         }
 
         setupRepliesDialog();
+        threadListAdapter.setOnExtraFileClickListener(() -> startPositionPending = false);
         if (getActivity() instanceof ThumbnailClickListener) {
             final ThumbnailClickListener listener = (ThumbnailClickListener) getActivity();
             threadListAdapter.setOnThumbnailClickListener((posts, threadId, position, boardName) -> {
@@ -516,7 +522,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 Intent sendIntent = new Intent();
                 sendIntent.setAction(Intent.ACTION_SEND);
                 sendIntent.putExtra(Intent.EXTRA_TEXT,
-                        MimiUtil.https() + getResources().getString(R.string.board_link) + getResources().getString(R.string.raw_thread_path, getBoardName(), getThreadId()));
+                        Sites.of(getBoardName()).threadUrl(getBoardName(), getThreadId()));
                 sendIntent.setType("text/plain");
                 startActivity(sendIntent);
                 return true;
@@ -1181,6 +1187,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
         if (messageText != null) {
             messageText.setText(NetworkErrorMessage.resourceFor(error));
+            if (Sites.of(boardName) != Sites.FOURCHAN) {
+                messageText.setOnClickListener(view -> openSiteCheck());
+            }
         } else if (getActivity() != null) {
             Toast.makeText(getActivity(), NetworkErrorMessage.resourceFor(error), Toast.LENGTH_SHORT).show();
 //            return;
@@ -1212,7 +1221,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             // Even errors normally considered permanent can be caused by stale intermediary
             // state. Keep a manual refresh available so a failed tab never becomes a dead end.
             retryMessageButton.setVisibility(View.VISIBLE);
-            retryMessageButton.setOnClickListener(view -> refresh(true));
+            retryMessageButton.setOnClickListener(view -> {
+                if (!openSiteCheck()) refresh(true);
+            });
         }
 
         if (ThreadRefresher.isGone(error)) {
@@ -1220,6 +1231,12 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         }
 
         Log.d(LOG_TAG, "Exception while accessing network", error);
+    }
+
+    /** False when the board's site isn't waiting for a browser check. */
+    private boolean openSiteCheck() {
+        reloadAfterCheck = getActivity() != null && SiteWindowActivity.openCheck(getActivity(), boardName);
+        return reloadAfterCheck;
     }
 
     /** Removed threads are no longer refreshed, so this must only be set when one is really over. */
@@ -1253,6 +1270,10 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         super.onResume();
 
         fetchIfPending();
+        if (reloadAfterCheck) {
+            reloadAfterCheck = false;
+            if (!SiteChecks.isWaiting(boardName)) refresh(true);
+        }
         RefreshScheduler2.addThread(boardName, threadId);
     }
 
@@ -1339,7 +1360,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             RefreshScheduler2.removeThread(boardName, threadId);
 //            RefreshScheduler.getInstance().removeThread(boardName, threadId);
         }
-        OpenThreads.closed(threadId, isRemoving() || requireActivity().isFinishing());
+        OpenThreads.closed(boardName, threadId, isRemoving() || requireActivity().isFinishing());
 
         if (threadListAdapter != null) {
             threadListAdapter.setOnFilterUpdateCallback(null);
@@ -1463,7 +1484,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                                     final String thread;
                                     final OutsideLink link = new OutsideLink();
 
-                                    link.setBoardName(board);
+                                    link.setBoardName(BoardName.of(board, BoardName.siteId(boardName)));
 
                                     if (params.length > 2) {
                                         thread = params[2];

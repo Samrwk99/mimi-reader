@@ -59,7 +59,7 @@ class RepliesDialogContentFragment : Fragment() {
         arguments?.let { extractExtras(it) }
 
         if (threadId > 0) {
-            loadRepliesSubscription = PostTableConnection.fetchThread(threadId)
+            loadRepliesSubscription = PostTableConnection.fetchThread(boardName, threadId)
                     .map(PostTableConnection.mapDbPostsToChanThread(boardName, threadId))
                     .compose(DatabaseUtils.applySingleSchedulers())
                     .subscribe({

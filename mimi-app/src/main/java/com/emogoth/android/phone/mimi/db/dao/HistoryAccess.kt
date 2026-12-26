@@ -5,6 +5,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.emogoth.android.phone.mimi.db.MimiDatabase
 import com.emogoth.android.phone.mimi.db.models.History
+import com.emogoth.android.phone.mimi.db.models.SavedThread
 import io.reactivex.Flowable
 import io.reactivex.Single
 
@@ -86,21 +87,26 @@ abstract class HistoryAccess : BaseDao<History>() {
     @Query("DELETE FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.BOARD_NAME} = :boardName AND ${History.THREAD_ID} = :threadId")
     abstract fun removeThread(boardName: String, threadId: Long)
 
-    @Query("SELECT ${History.THREAD_ID} FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = :watched")
-    abstract fun getThreadIds(watched: Boolean): List<Long>
+    @Query("SELECT ${History.BOARD_NAME} AS board, ${History.THREAD_ID} AS thread FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = :watched")
+    abstract fun getThreads(watched: Boolean): List<SavedThread>
 
     @Query("DELETE FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = :watched")
     abstract fun clear(watched: Boolean)
 
-    @Query("DELETE FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = 0 AND ${History.THREAD_ID} IN (:threadIds)")
-    abstract fun removeUnwatched(threadIds: List<Long>)
+    @Query("DELETE FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = 0 AND ${History.THREAD_ID} = :threadId AND ${History.BOARD_NAME} = :boardName")
+    abstract fun removeUnwatched(boardName: String, threadId: Long)
+
+    @Transaction
+    open fun removeUnwatched(threads: List<SavedThread>) {
+        threads.forEach { removeUnwatched(it.boardName, it.threadId) }
+    }
 
     @Query("SELECT EXISTS(SELECT 1 FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.BOARD_NAME} = :boardName AND ${History.THREAD_ID} = :threadId)")
     abstract fun isSaved(boardName: String, threadId: Long): Boolean
 
     /** Unbookmarked threads that are not among the [keep] most recently opened. */
-    @Query("SELECT ${History.THREAD_ID} FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = 0 AND ${History.THREAD_ID} != :currentThreadId ORDER BY ${History.LAST_ACCESS} DESC LIMIT -1 OFFSET :keep")
-    abstract fun getOldThreadIds(keep: Int, currentThreadId: Long): List<Long>
+    @Query("SELECT ${History.BOARD_NAME} AS board, ${History.THREAD_ID} AS thread FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = 0 AND ${History.THREAD_ID} != :currentThreadId ORDER BY ${History.LAST_ACCESS} DESC LIMIT -1 OFFSET :keep")
+    abstract fun getOldThreads(keep: Int, currentThreadId: Long): List<SavedThread>
 
     @Query("UPDATE ${MimiDatabase.HISTORY_TABLE} SET ${History.SIZE} = :size, ${History.UNREAD_COUNT} = :unread WHERE ${History.THREAD_ID} = :threadId AND ${History.BOARD_NAME} = :boardName")
     abstract fun refreshed(boardName: String, threadId: Long, size: Int, unread: Int): Single<Int>
@@ -115,7 +121,7 @@ abstract class HistoryAccess : BaseDao<History>() {
     abstract fun setOrder(id: Int, order: Int)
 
     @Transaction
-    open fun saveOrder(ids: List<Int>) {
-        ids.forEachIndexed { index, id -> setOrder(id, index) }
+    open fun saveOrder(positionsById: Map<Int, Int>) {
+        positionsById.forEach { (id, position) -> setOrder(id, position) }
     }
 }

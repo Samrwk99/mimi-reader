@@ -11,6 +11,7 @@ import android.text.style.BackgroundColorSpan
 import android.util.Log
 import android.view.*
 import android.widget.*
+import android.widget.LinearLayout
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +24,7 @@ import androidx.vectordrawable.graphics.drawable.VectorDrawableCompat
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.emogoth.android.phone.mimi.R
+import com.emogoth.android.phone.mimi.activity.GalleryActivity2
 import com.emogoth.android.phone.mimi.activity.GalleryActivity2.Companion.start
 import com.emogoth.android.phone.mimi.app.MimiApplication.Companion.instance
 import com.emogoth.android.phone.mimi.async.ProcessThreadTask
@@ -32,6 +34,10 @@ import com.emogoth.android.phone.mimi.dialog.RepliesDialog
 import com.emogoth.android.phone.mimi.dialog.RepliesDialog.Companion.newInstance
 import com.emogoth.android.phone.mimi.interfaces.ReplyMenuClickListener
 import com.emogoth.android.phone.mimi.interfaces.ThumbnailClickListener
+import com.emogoth.android.phone.mimi.site.Site
+import com.emogoth.android.phone.mimi.site.Sites
+import com.emogoth.android.phone.mimi.site.engine.SiteFiles
+import com.emogoth.android.phone.mimi.util.FileIds
 import com.emogoth.android.phone.mimi.util.MimiPrefs.Companion.imageSpoilersEnabled
 import com.emogoth.android.phone.mimi.util.MimiUtil
 import com.emogoth.android.phone.mimi.util.MediaContract
@@ -54,8 +60,6 @@ import java.net.URLEncoder
 import java.util.*
 
 class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : RecyclerView.Adapter<RecyclerView.ViewHolder>(), Filterable {
-    private val flagUrl: String
-    private val trollUrl: String
     private val pinDrawable: VectorDrawableCompat?
     private val lockDrawable: VectorDrawableCompat?
     private val fragmentManager: FragmentManager
@@ -68,6 +72,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     private var boardName: String
     private var threadId: Long
     private var thumbnailClickListener: ThumbnailClickListener? = null
+    private var extraFileClickListener: Runnable? = null
     private var replyMenuClickListener: ReplyMenuClickListener? = null
     private var defaultPostBackground = 0
     private var highlightPostBackground = 0
@@ -79,10 +84,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     private var foundPos = FIND_NO_RESULTS
     private var filterUpdateCallback: OnFilterUpdateCallback? = null
     private val imageSpoilersEnabled: Boolean
-    private val customSpoilerUrl: String
-    private val spoilerUrl: String
-    private val thumbBaseUrl = MimiUtil.https() + instance.applicationContext.getString(R.string.thumb_link)
-    private val imageBaseUrl = MimiUtil.https() + instance.applicationContext.getString(R.string.image_link)
+    private val site: Site
     private fun relativeTime(post: ChanPost): CharSequence = DateUtils.getRelativeTimeSpanString(
             post.time * 1000L,
             System.currentTimeMillis(),
@@ -207,8 +209,8 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         val replyText = resources.getQuantityString(R.plurals.replies_plural, postItem.repliesFrom.size, postItem.repliesFrom.size)
         val imageText = resources.getQuantityString(R.plurals.image_plural, postItem.images, postItem.images)
         val hasMedia = MediaContract.hasRemoteMedia(postItem)
-        val thumbnailUrl = if (hasMedia) MediaContract.thumbnailUrl(thumbBaseUrl, boardName, postItem) else null
-        val mediaUrl = if (hasMedia) MediaContract.mediaUrl(imageBaseUrl, boardName, postItem) else null
+        val thumbnailUrl = if (hasMedia) site.thumbnailUrl(boardName, postItem) else null
+        val mediaUrl = if (hasMedia) site.mediaUrl(boardName, postItem) else null
         val searchResult = getSearchResultByPostId(postItem.no)
         //        final int postPosition = getListPositionFromResultPosition(foundPos);
 //        final boolean selected = foundPos >= 0 && position == postPosition;
@@ -237,36 +239,18 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         } else {
             thumbUrl = if (!imageSpoilersEnabled) {
                 thumbnailUrl
-            } else if (postItem.spoiler > 0 && postItem.customSpoiler > 0) {
-                String.format(customSpoilerUrl, boardName, postItem.customSpoiler)
             } else if (postItem.spoiler > 0) {
-                spoilerUrl
+                site.spoilerUrl(boardName, postItem)
             } else {
                 thumbnailUrl
             }
             imageUrl = mediaUrl
         }
-        val country: String?
-        val url: String?
-        if (postItem.country == null) {
-            country = postItem.trollCountry
-            url = if (country != null) {
-                trollUrl + country.lowercase(Locale.getDefault()) + ".gif"
-            } else {
-                null
-            }
-        } else {
-            country = postItem.country
-            url = if (country != null) {
-                flagUrl + country.lowercase(Locale.getDefault()) + ".gif"
-            } else {
-                null
-            }
-        }
+        val url = site.flagUrl(postItem)
 
         val flagIcon = viewHolder.flagIcon
         if (flagIcon != null) {
-            if (country != null) {
+            if (url != null) {
                 flagIcon.visibility = View.VISIBLE
                 flagIcon.setOnClickListener { v: View ->
                     val builder = MaterialAlertDialogBuilder(v.context)
@@ -323,14 +307,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             }
             menu.setOnMenuItemClickListener { menuItem: MenuItem ->
                 val context = instance.applicationContext
-                val boardLinkUrl = "https://${context.getString(R.string.board_link)}"
-                val path = context.getString(R.string.raw_thread_path, boardName, threadId)
-                val link: String
-                link = if (postItem.no == threadId) {
-                    boardLinkUrl + path
-                } else {
-                    boardLinkUrl + path + "#q" + postItem.no
-                }
+                val link = site.postUrl(boardName, threadId, postItem.no)
                 when (menuItem.itemId) {
                     R.id.reply_menu_item -> {
                         if (replyMenuClickListener != null) {
@@ -369,10 +346,8 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
                     R.id.report_menu -> {
                         if (viewHolder.menuButton.context is Activity) {
                             val activity = viewHolder.menuButton.context as Activity
-                            val reportUrl = "https://" + context.getString(R.string.sys_link)
-                            val reportPath = context.getString(R.string.report_path, boardName, postItem.no)
-                            val reportIntent = Intent(Intent.ACTION_VIEW, Uri.parse(reportUrl + reportPath))
-                            activity.startActivity(reportIntent)
+                            val reportUrl = site.reportUrl(boardName, threadId, postItem.no)
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(reportUrl)))
                         }
                         return@setOnMenuItemClickListener true
                     }
@@ -530,6 +505,32 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
                 viewHolder.thumbnailInfoContainer?.visibility = View.GONE
             }
             Glide.with(viewHolder.thumbUrl.context).clear(viewHolder.thumbUrl)
+        }
+        bindExtraFiles(viewHolder, postItem)
+    }
+
+    /** Other sites allow several files in one post. The rest go in a row under the first. */
+    private fun bindExtraFiles(viewHolder: ViewHolder, post: ChanPost) {
+        val files = SiteFiles.of(post)
+        val row = viewHolder.extraFiles(files.size > 1) ?: return
+        for (i in 0 until row.childCount) {
+            Glide.with(row.context).clear(row.getChildAt(i))
+        }
+        row.removeAllViews()
+        val density = row.resources.displayMetrics.density
+        for (index in 1 until files.size) {
+            val file = files[index]
+            val image = ImageView(row.context)
+            image.scaleType = ImageView.ScaleType.CENTER_CROP
+            image.contentDescription = file.name + file.ext
+            image.setOnClickListener { v ->
+                extraFileClickListener?.run()
+                start(v.context, GalleryActivity2.GALLERY_TYPE_PAGER, FileIds.of(post.no, index), boardName, threadId, LongArray(0))
+            }
+            val params = LinearLayout.LayoutParams((72 * density).toInt(), (72 * density).toInt())
+            params.marginEnd = (8 * density).toInt()
+            row.addView(image, params)
+            MediaThumbnail.load(image, if (imageSpoilersEnabled && file.spoiler) "" else file.thumb, file.ext)
         }
     }
 
@@ -785,6 +786,17 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         var fileExt: TextView = root.findViewById(R.id.file_ext)
         var menuButton: View = root.findViewById(R.id.menu_button)
         var replyContainer: View? = root.findViewById(R.id.replies_row)
+        private val extraFilesStub: ViewStub? = root.findViewById(R.id.extra_files_stub)
+        private var extraFilesRow: ViewGroup? = null
+
+        /** The row for further files, created the first time a post needs it. */
+        fun extraFiles(needed: Boolean): ViewGroup? {
+            if (needed && extraFilesRow == null) {
+                extraFilesRow = extraFilesStub?.inflate() as? ViewGroup
+            }
+            extraFilesRow?.visibility = if (needed) View.VISIBLE else View.GONE
+            return extraFilesRow?.getChildAt(0) as? ViewGroup
+        }
 
         @JvmField
         var flagIcon: ImageView? = root.findViewById(R.id.flag_icon)
@@ -798,6 +810,11 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
 
     private class FirstPostViewHolder(root: View) : ViewHolder(root)
     class ThreadPostViewHolder(root: View) : ViewHolder(root)
+
+    /** Told when one of a post's other files is opened, which doesn't go through the listener above. */
+    fun setOnExtraFileClickListener(listener: Runnable?) {
+        extraFileClickListener = listener
+    }
 
     fun setOnThumbnailClickListener(listener: ThumbnailClickListener?) {
         thumbnailClickListener = listener
@@ -866,11 +883,10 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     init {
         reset(thread.posts)
         boardName = thread.boardName
+        site = Sites.of(boardName)
         threadId = thread.threadId
         val context = instance.applicationContext
         this.fragmentManager = fragmentManager
-        flagUrl = MimiUtil.https() + context.getString(R.string.flag_int_link)
-        trollUrl = MimiUtil.https() + context.getString(R.string.flag_pol_link)
         if (MimiUtil.getInstance().theme == MimiUtil.THEME_LIGHT) {
             defaultPostBackground = R.color.row_item_background_light
             highlightPostBackground = R.color.post_highlight_light
@@ -892,8 +908,6 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         lockDrawable = metadataDrawables.second
         val appContext = instance.applicationContext
         imageSpoilersEnabled = imageSpoilersEnabled(appContext)
-        spoilerUrl = MimiUtil.https() + appContext.getString(R.string.spoiler_link) + appContext.getString(R.string.spoiler_path)
-        customSpoilerUrl = MimiUtil.https() + appContext.getString(R.string.spoiler_link) + appContext.getString(R.string.custom_spoiler_path)
     }
 
 }

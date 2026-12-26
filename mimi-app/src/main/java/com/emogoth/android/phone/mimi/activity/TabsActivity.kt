@@ -25,6 +25,7 @@ import com.emogoth.android.phone.mimi.databinding.ActivityTabsBinding
 import com.emogoth.android.phone.mimi.fragment.MimiFragmentBase
 import com.emogoth.android.phone.mimi.fragment.PostItemsListFragment
 import com.emogoth.android.phone.mimi.interfaces.*
+import com.emogoth.android.phone.mimi.site.BoardName
 import com.emogoth.android.phone.mimi.util.Extras
 import com.emogoth.android.phone.mimi.util.OpenThreads
 import com.emogoth.android.phone.mimi.util.Pages
@@ -215,7 +216,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
     }
 
     protected fun getTabTitle(boardName: String): String {
-        return "/" + boardName.uppercase(Locale.getDefault()) + "/"
+        return "/" + BoardName.path(boardName).uppercase(Locale.getDefault()) + "/"
     }
 
     private fun configureTab(tab: TabLayout.Tab, item: TabPagerAdapter.TabItem?) {
@@ -334,7 +335,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
     private fun updateOpenTabs() {
         OpenThreads.setTabs(tabPagerAdapter?.items.orEmpty()
                 .filter { it.tabType == TabPagerAdapter.TabType.THREAD }
-                .map { it.id })
+                .map { it.threadKey })
     }
 
     private fun createTabView(threadId: Long, boardName: String): View {
@@ -349,7 +350,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
                     if (item.itemId == R.id.close_tab) {
                         closeTab(threadId, boardName, true)
                     } else if (item.itemId == R.id.close_other_tabs) {
-                        closeOtherTabs(tabPagerAdapter?.getPositionById(threadId) ?: -1)
+                        closeOtherTabs(tabPagerAdapter?.getPositionByThread(boardName, threadId) ?: -1)
                     }
                 } catch (e: Exception) {
                     Log.e(LOG_TAG, "Caught exception", e)
@@ -360,7 +361,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             true
         }
         tabView.setOnClickListener { v: View? ->
-            val position = tabPagerAdapter?.getIndex(threadId) ?: -1
+            val position = tabPagerAdapter?.getPositionByThread(boardName, threadId) ?: -1
             if (position >= 0) {
                 tabs_pager.setCurrentItem(position, false)
             }
@@ -377,14 +378,14 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
                 Log.d(LOG_TAG, "Closing tab at position $i")
                 val t = tabPagerAdapter?.getTab(i)
                 if (t != null) {
-                    closeTab(t.id, t.title.lowercase(Locale.getDefault()).replace("/", ""), true)
+                    closeTab(t.id, t.boardName, true)
                 }
             }
         }
     }
 
     private fun closeTab(threadId: Long, boardName: String, showSnackbar: Boolean) {
-        val pos = tabPagerAdapter?.getPositionById(threadId) ?: -1
+        val pos = tabPagerAdapter?.getPositionByThread(boardName, threadId) ?: -1
         closeTab(pos, threadId, boardName, showSnackbar)
     }
 
@@ -467,7 +468,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
 
     fun updateTabHighlight(boardName: String, threadId: Long, unread: Int) {
         if (tabPagerAdapter != null) {
-            val tabIndex = tabPagerAdapter?.getIndex(threadId) ?: -1
+            val tabIndex = tabPagerAdapter?.getPositionByThread(boardName, threadId) ?: -1
             if (tabIndex >= 0) {
                 val t = tab_layout.getTabAt(tabIndex)
                 if (t != null) {
@@ -489,7 +490,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
 
     override fun onTabClosed(id: Long, boardName: String, boardTitle: String, closeOthers: Boolean) {
         if (closeOthers && tabPagerAdapter != null) {
-            val position = tabPagerAdapter?.getPositionById(id) ?: -1
+            val position = tabPagerAdapter?.getPositionByThread(boardName, id) ?: -1
             closeOtherTabs(position)
         } else {
             closeTab(id, boardName, true)

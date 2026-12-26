@@ -46,6 +46,7 @@ import androidx.documentfile.provider.DocumentFile;
 import androidx.lifecycle.ViewModelProvider;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
+import android.widget.Button;
 import android.widget.TextView;
 import androidx.preference.PreferenceManager;
 import com.emogoth.android.phone.mimi.fourchan.PostingProtocol;
@@ -54,6 +55,7 @@ import io.reactivex.Single;
 
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.MimiActivity;
+import com.emogoth.android.phone.mimi.activity.SiteWindowActivity;
 import com.emogoth.android.phone.mimi.adapter.PostOptionAdapter;
 import com.emogoth.android.phone.mimi.app.MimiApplication;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
@@ -62,7 +64,17 @@ import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.db.PostOptionTableConnection;
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection;
 import com.emogoth.android.phone.mimi.dialog.CaptchaDialog;
-import com.emogoth.android.phone.mimi.fourchan.FourChanConnector;
+import com.emogoth.android.phone.mimi.dialog.SiteCaptchaDialog;
+import com.emogoth.android.phone.mimi.site.AddedSite;
+import com.emogoth.android.phone.mimi.site.BoardName;
+import com.emogoth.android.phone.mimi.site.Site;
+import com.emogoth.android.phone.mimi.site.SiteChecks;
+import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.site.engine.BrowserCheckException;
+import com.emogoth.android.phone.mimi.site.engine.Captcha;
+import com.emogoth.android.phone.mimi.site.engine.CaptchaAnswer;
+import com.emogoth.android.phone.mimi.site.engine.Draft;
+import com.emogoth.android.phone.mimi.site.engine.PostRefusedException;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
@@ -122,6 +134,8 @@ public class PostFragment extends BottomSheetDialogFragment {
     private PostingProtocol.Answer captchaAnswer;
     private PostSubmissionViewModel submission;
     private TextView postError;
+    private Button openSitePage;
+    private Disposable siteQuestion;
     private ImageView attachedImage;
     private PostListener postListener;
     private boolean isNewPost = false;
@@ -158,6 +172,16 @@ public class PostFragment extends BottomSheetDialogFragment {
                         result.getString("challenge"), result.getString("response"), result.getLong("expiresAt"));
                 startPostCall();
             } catch (Exception error) { showPostError(getString(R.string.captcha_not_ready)); }
+        });
+        getChildFragmentManager().setFragmentResultListener(SiteCaptchaDialog.RESULT, this, (key, result) -> {
+            getChildFragmentManager().clearFragmentResult(SiteCaptchaDialog.RESULT);
+            if (result.getBoolean(SiteCaptchaDialog.RESULT_AGAIN)) {
+                askSite();
+            } else {
+                final List<String> values = result.getStringArrayList(SiteCaptchaDialog.RESULT_VALUES);
+                final String id = result.getString(SiteCaptchaDialog.RESULT_ID);
+                sendToSite(new CaptchaAnswer(id == null ? "" : id, values == null ? new ArrayList<>() : values));
+            }
         });
     }
 
@@ -216,7 +240,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         }
 
         spoilerSelection = v.findViewById(R.id.spoiler_selection);
-        if ("a".equals(boardName) || "lit".equals(boardName)) {
+        if ("a".equals(boardName) || "lit".equals(boardName) || Sites.of(boardName).getHasSpoilers()) {
             spoilerSelection.setVisibility(View.VISIBLE);
             spoilerSelection.setOnCheckedChangeListener((compoundButton, checked) -> spoilerValue = checked ? "on" : null);
             spoilerSelection.setChecked("on".equals(spoilerValue));
@@ -323,6 +347,7 @@ public class PostFragment extends BottomSheetDialogFragment {
             attachImageButton.setVisibility(View.GONE);
         }
         postError = view.findViewById(R.id.post_error);
+        openSitePage = view.findViewById(R.id.open_site_page);
         submission = new ViewModelProvider(this).get(PostSubmissionViewModel.class);
         if (savedInstanceState != null && savedInstanceState.getBoolean("post_sending")
                 && !submission.isSending() && submission.getState().getValue().receipt == null) {
@@ -337,6 +362,7 @@ public class PostFragment extends BottomSheetDialogFragment {
                 submission.consume();
                 captchaAnswer = null;
                 showPostError(getString(R.string.post_attempt_failed, state.error.getLocalizedMessage()));
+                offerSitePage(state.error);
                 if (postListener != null) postListener.onError(state.error);
             }
         });
@@ -444,19 +470,23 @@ public class PostFragment extends BottomSheetDialogFragment {
                 }, error -> Log.w(LOG_TAG, "Could not record posted ID locally"));
     }
 
-    private void post() {
-        Map<String, Object> params = new HashMap<>();
-        if (!TextUtils.isEmpty(name)) params.put("name", name);
-        if (!TextUtils.isEmpty(email)) params.put("email", email);
-        if (!TextUtils.isEmpty(subject)) params.put("sub", subject);
-        params.put("com", comment == null ? "" : comment);
+    private String deletePassword() {
         android.content.SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
         String password = prefs.getString("posting_delete_password", null);
         if (password == null) {
             password = java.util.UUID.randomUUID().toString();
             prefs.edit().putString("posting_delete_password", password).apply();
         }
-        params.put("pwd", password);
+        return password;
+    }
+
+    private void post() {
+        Map<String, Object> params = new HashMap<>();
+        if (!TextUtils.isEmpty(name)) params.put("name", name);
+        if (!TextUtils.isEmpty(email)) params.put("email", email);
+        if (!TextUtils.isEmpty(subject)) params.put("sub", subject);
+        params.put("com", comment == null ? "" : comment);
+        params.put("pwd", deletePassword());
         params.put("mode", "regist");
         if (selectedFlag != null) params.put("flag", selectedFlag);
         if (spoilerValue != null) params.put("spoiler", spoilerValue);
@@ -465,11 +495,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         captchaAnswer = null; // One explicit submission only; never reuse after an uncertain result.
         if (!TextUtils.isEmpty(imagePath)) params.put("upfile", new File(imagePath));
         PostingProtocol.board(boardName);
-        ChanConnector connector = new FourChanConnector.Builder()
-                .setEndpoint(FourChanConnector.getDefaultEndpoint())
-                .setPostEndpoint(FourChanConnector.getDefaultPostEndpoint())
-                .setClient(createPostingClient())
-                .build();
+        ChanConnector connector = Sites.of(boardName).connector(createPostingClient());
         submission.submit(Single.defer(() -> connector.post(boardName, params)).map(PostingProtocol::parseResponse));
     }
 
@@ -558,6 +584,12 @@ public class PostFragment extends BottomSheetDialogFragment {
         super.onPause();
 
         RxUtil.safeUnsubscribe(fetchPostOptionsSubscription);
+    }
+
+    @Override
+    public void onDestroyView() {
+        RxUtil.safeUnsubscribe(siteQuestion);
+        super.onDestroyView();
     }
 
     @Override
@@ -776,6 +808,10 @@ public class PostFragment extends BottomSheetDialogFragment {
         if (TextUtils.isEmpty(comment) && TextUtils.isEmpty(imagePath)) {
             showPostError(getString(R.string.post_empty)); return;
         }
+        if (addedSite() != null) {
+            askSite();
+            return;
+        }
         if (captchaRequired) {
             if (getChildFragmentManager().findFragmentByTag(CAPTCHA_DIALOG_TAG) != null) return;
             try {
@@ -788,6 +824,91 @@ public class PostFragment extends BottomSheetDialogFragment {
                         .show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
             } catch (Exception error) { showPostError(getString(R.string.captcha_not_ready)); }
         } else startPostCall();
+    }
+
+    /** Null on 4chan, which keeps its own way of posting. */
+    private AddedSite addedSite() {
+        final Site site = Sites.of(boardName);
+        return site instanceof AddedSite ? (AddedSite) site : null;
+    }
+
+    /** Finds out what the site wants before a post, shows it, and then sends. */
+    private void askSite() {
+        final AddedSite site = addedSite();
+        if (site == null || submission == null || submission.isSending() || !isAdded()) return;
+        InputMethodManager input = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (input != null) input.hideSoftInputFromWindow(commentField.getWindowToken(), 0);
+        openSitePage.setVisibility(View.GONE);
+        showPostError(getString(R.string.site_preparing_post));
+        setSending(true);
+        final String board = BoardName.path(boardName);
+        final long thread = isNewPost ? 0 : threadId;
+        RxUtil.safeUnsubscribe(siteQuestion);
+        siteQuestion = Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).captcha(board, thread))
+                .compose(DatabaseUtils.applySingleSchedulers())
+                .subscribe(this::showSiteQuestion, error -> {
+                    setSending(false);
+                    showPostError(getString(R.string.post_attempt_failed, error.getLocalizedMessage()));
+                    offerSitePage(error);
+                });
+    }
+
+    private void showSiteQuestion(Captcha captcha) {
+        setSending(false);
+        if (!isAdded() || getChildFragmentManager().isStateSaved()) return;
+        postError.setVisibility(View.GONE);
+        if (captcha instanceof Captcha.Page) {
+            showPostError(getString(R.string.site_page_needed));
+            offerSitePage(null);
+            return;
+        }
+        final SiteCaptchaDialog dialog = SiteCaptchaDialog.create(captcha);
+        if (dialog == null) {
+            sendToSite(null);
+        } else {
+            dialog.show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
+        }
+    }
+
+    private void sendToSite(@Nullable CaptchaAnswer answer) {
+        final AddedSite site = addedSite();
+        if (site == null || !isAdded() || submission == null || submission.isSending()) return;
+        saveFormData();
+        postError.setVisibility(View.GONE);
+        final File file = TextUtils.isEmpty(imagePath) ? null : new File(imagePath);
+        if (file != null && !file.isFile()) {
+            showPostError(getString(R.string.post_attempt_failed, "Attachment is no longer available"));
+            return;
+        }
+        final Draft draft = new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
+                orEmpty(subject), orEmpty(comment), deletePassword(), file, spoilerValue != null);
+        submission.submit(Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).post(draft, answer)));
+        if (postListener != null) postListener.onStartPost();
+    }
+
+    private static String orEmpty(String text) {
+        return text == null ? "" : text;
+    }
+
+    /** After a refusal, the site's own page is always one tap away, with the text ready to paste. */
+    private void offerSitePage(@Nullable Throwable error) {
+        final AddedSite site = addedSite();
+        if (site == null || openSitePage == null) return;
+        final BrowserCheckException check = SiteChecks.find(error);
+        final String refusedPage = error instanceof PostRefusedException ? ((PostRefusedException) error).getPage() : null;
+        final String page = check != null ? check.getUrl()
+                : refusedPage != null ? refusedPage : site.formUrl(boardName, isNewPost ? 0 : threadId);
+        openSitePage.setText(check != null || refusedPage != null ? R.string.site_check_open : R.string.site_open_page);
+        openSitePage.setVisibility(View.VISIBLE);
+        openSitePage.setOnClickListener(view -> {
+            saveFormData();
+            if (check == null && refusedPage == null && !TextUtils.isEmpty(comment)) {
+                android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                        requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("post", comment));
+            }
+            startActivity(SiteWindowActivity.intent(requireContext(), site.getId(), page, check != null));
+        });
     }
 
     private void startPostCall() {

@@ -1,6 +1,5 @@
 package com.emogoth.android.phone.mimi.db
 
-import com.emogoth.android.phone.mimi.db.MimiDatabase.Companion.getInstance
 import com.emogoth.android.phone.mimi.db.models.Post
 import com.mimireader.chanlib.models.ChanPost
 import com.mimireader.chanlib.models.ChanThread
@@ -12,14 +11,14 @@ object PostTableConnection {
     val LOG_TAG = PostTableConnection::class.java.simpleName
 
     @JvmStatic
-    fun fetchThread(threadId: Long): Single<List<Post>> {
-        return getInstance()?.posts()?.getThread(threadId)?.firstOrError()
+    fun fetchThread(boardName: String, threadId: Long): Single<List<Post>> {
+        return SiteStorage.forBoard(boardName)?.posts()?.getThread(boardName, threadId)?.firstOrError()
                 ?: Single.just(emptyList())
     }
 
     @JvmStatic
-    fun watchThread(threadId: Long): Flowable<List<Post>> {
-        return getInstance()?.posts()?.getThread(threadId) ?: Flowable.just(emptyList())
+    fun watchThread(boardName: String, threadId: Long): Flowable<List<Post>> {
+        return SiteStorage.forBoard(boardName)?.posts()?.getThread(boardName, threadId) ?: Flowable.just(emptyList())
     }
 
     @JvmStatic
@@ -41,8 +40,8 @@ object PostTableConnection {
     @JvmStatic
     fun putThread(thread: ChanThread): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val postDao = getInstance()?.posts() ?: return@singleOnIo false
-            postDao.replaceThread(thread.threadId, convertToPosts(thread)).all { it > 0 }
+            val postDao = SiteStorage.forBoard(thread.boardName)?.posts() ?: return@singleOnIo false
+            postDao.replaceThread(thread.boardName, thread.threadId, convertToPosts(thread)).all { it > 0 }
         }
     }
 
@@ -58,43 +57,9 @@ object PostTableConnection {
     }
 
     @JvmStatic
-    fun removeThreads(threads: List<Long>): Single<Boolean> {
-        return DatabaseUtils.singleOnIo {
-            val postDao = getInstance()?.posts() ?: return@singleOnIo false
-            postDao.deleteThreads(threads)
-            true
-        }
-    }
-
-    @JvmStatic
-    fun removeThread(thread: Long): Single<Boolean> {
-        return DatabaseUtils.singleOnIo {
-            val postDao = getInstance()?.posts() ?: return@singleOnIo false
-            postDao.deleteThread(thread)
-            true
-        }
-    }
-
-    @JvmStatic
-    fun fetchThreadIds(): Single<List<Long>> {
-        return getInstance()?.posts()?.getFirstPosts()?.firstOrError()
-                ?.flatMap { posts: List<Post> ->
-                    if (posts.isEmpty()) {
-                        return@flatMap Single.just(emptyList<Long>())
-                    }
-                    val values: ArrayList<Long> = ArrayList(posts.size)
-                    for (p in posts) {
-                        values.add(p.toPost().no)
-                    }
-                    Single.just(values)
-                } ?: Single.just(emptyList())
-    }
-
-    @JvmStatic
     fun removeAllThreads(): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val postDao = getInstance()?.posts() ?: return@singleOnIo false
-            postDao.clear()
+            SiteStorage.onEach { it.posts().clear() }
             true
         }
     }

@@ -30,6 +30,7 @@ import androidx.annotation.StringRes;
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
+import com.emogoth.android.phone.mimi.site.BoardName;
 import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.mimireader.chanlib.models.ChanBoard;
 
@@ -160,7 +161,7 @@ public class BoardDropDownAdapter extends BaseAdapter implements SpinnerAdapter 
             final ChanBoard board = pos >= 0 ? boards.get(pos) : null;
             if (viewHolder.boardName != null && board != null) {
                 if (viewType != MODE_ACTIONBAR) {
-                    viewHolder.boardName.setText("/" + board.getName() + "/");
+                    viewHolder.boardName.setText("/" + BoardName.path(board.getName()) + "/");
                 } else {
                     viewHolder.boardName.setVisibility(View.GONE);
                 }
@@ -251,7 +252,7 @@ public class BoardDropDownAdapter extends BaseAdapter implements SpinnerAdapter 
 
         final ChanBoard board = pos >= 0 ? boards.get(pos) : null;
         if (viewHolder.boardName != null && board != null) {
-            viewHolder.boardName.setText("/" + board.getName() + "/");
+            viewHolder.boardName.setText("/" + BoardName.path(board.getName()) + "/");
         }
 
         if (viewHolder.boardTitle != null) {

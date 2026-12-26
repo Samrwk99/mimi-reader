@@ -25,12 +25,13 @@ import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySchedulers
 import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySingleSchedulers
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection.observeHistory
 import com.emogoth.android.phone.mimi.db.models.History
-import com.emogoth.android.phone.mimi.fourchan.FourChanCommentParser
 import com.emogoth.android.phone.mimi.interfaces.HistoryClickedListener
 import com.emogoth.android.phone.mimi.interfaces.HomeButtonListener
 import com.emogoth.android.phone.mimi.interfaces.TabEventListener
 import com.emogoth.android.phone.mimi.prefs.SettingsActivity
+import com.emogoth.android.phone.mimi.site.Sites
 import com.bumptech.glide.Glide
+import com.emogoth.android.phone.mimi.site.BoardName
 import com.emogoth.android.phone.mimi.util.LayoutType
 import com.emogoth.android.phone.mimi.util.MimiPrefs.Companion.navDrawerBookmarkCount
 import com.emogoth.android.phone.mimi.util.MimiUtil
@@ -246,7 +247,7 @@ class NavDrawerFragment : Fragment() {
                 DateUtils.MINUTE_IN_MILLIS,
                 DateUtils.FORMAT_ABBREV_RELATIVE)
         val viewHolder = DrawerViewHolder(row)
-        val parserBuilder = FourChanCommentParser.Builder()
+        val parserBuilder = Sites.of(bookmark.boardName).commentParser()
         parserBuilder.setContext(activity)
                 .setComment(bookmark.text)
                 .setBoardName(bookmark.boardName)
@@ -268,17 +269,15 @@ class NavDrawerFragment : Fragment() {
         }
         viewHolder.image.visibility = View.INVISIBLE
         if (!TextUtils.isEmpty(bookmark.tim)) {
-            val thumbBaseUrl = activity?.getString(R.string.thumb_link)
-            val thumbPath = activity?.getString(R.string.thumb_path, bookmark.boardName, bookmark.tim)
-            val url = MimiUtil.https() + thumbBaseUrl + thumbPath
-            MediaThumbnail.load(viewHolder.image, if (bookmark.boardName == "f") "" else url,
+            MediaThumbnail.load(viewHolder.image,
+                    Sites.of(bookmark.boardName).savedThumbnailUrl(bookmark.boardName, bookmark.tim),
                     if (bookmark.boardName == "f") ".swf" else "")
             viewHolder.image.visibility = View.VISIBLE
         } else {
             viewHolder.image.visibility = View.INVISIBLE
             Glide.with(viewHolder.image).clear(viewHolder.image)
         }
-        viewHolder.boardName.text = "/" + bookmark.boardName + "/"
+        viewHolder.boardName.text = BoardName.label(bookmark.boardName)
         viewHolder.threadId.text = bookmark.threadId.toString()
         viewHolder.lastviewed.text = time
         return row

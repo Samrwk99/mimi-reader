@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.emogoth.android.phone.mimi.activity.GalleryActivity2
 import com.emogoth.android.phone.mimi.app.MimiApplication
+import com.emogoth.android.phone.mimi.site.engine.SiteFiles
 import com.emogoth.android.phone.mimi.util.*
 import com.mimireader.chanlib.models.ChanPost
 import com.mimireader.chanlib.models.ChanThread
@@ -131,11 +132,14 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
                 post.thumbnailUrl,
                 post.width,
                 post.height,
-                File(baseFilePath, post.remoteFileName),
+                cacheFile(post),
                 post.originalFileName,
-                post.size.toLong()
+                MediaContract.expectedSize(post.boardName, post.size.toLong())
         )
     }
+
+    private fun cacheFile(item: GalleryItem) =
+            File(baseFilePath, MediaContract.cacheName(item.boardName, item.downloadUrl, item.remoteFileName))
 
     fun addDownloadListener(id: Long, listener: DownloadListener): DownloadItem {
         return downloadManager?.addListener(id, listener) ?: DownloadItem.empty()
@@ -217,16 +221,20 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
     private fun getPostsWithImages(postList: List<ChanPost>): List<GalleryItem> {
         val posts = ArrayList<GalleryItem>()
         for (post in postList) {
-            val item = convertPostToGalleryItem(post)
-            if (item != GalleryItem.empty()) {
-                posts.add(item)
-            }
+            posts.addAll(itemsOf(post))
         }
 
         return posts
     }
 
-    fun convertPostToGalleryItem(post: ChanPost): GalleryItem {
+    /** Every file of a post, which is never more than one on 4chan. */
+    private fun itemsOf(post: ChanPost): List<GalleryItem> {
+        return SiteFiles.split(post).mapIndexedNotNull { index, file ->
+            convertPostToGalleryItem(file).takeIf { it != GalleryItem.empty() }?.copy(id = FileIds.of(post.no, index))
+        }
+    }
+
+    private fun convertPostToGalleryItem(post: ChanPost): GalleryItem {
         return if (MediaContract.hasRemoteMedia(post)) {
             val tim: String = post.tim ?: ""
             val ext = MediaContract.normalizedExtension(post.ext)
@@ -301,7 +309,7 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
             val current = latestById[galleryItems[i].id] ?: continue
             if (current.downloadUrl != galleryItems[i].downloadUrl) {
                 galleryItems[i] = current
-                if (!File(baseFilePath, current.remoteFileName).exists()) {
+                if (!cacheFile(current).exists()) {
                     moved.add(i)
                 }
             }
@@ -328,10 +336,7 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
                 .flatMap {
                     val items = ArrayList<GalleryItem>(postIds.size)
                     for (chanPost in it) {
-                        val item = convertPostToGalleryItem(chanPost)
-                        if (item != GalleryItem.empty()) {
-                            items.add(item)
-                        }
+                        items.addAll(itemsOf(chanPost))
                     }
 
                     Single.just(items as List<GalleryItem>)

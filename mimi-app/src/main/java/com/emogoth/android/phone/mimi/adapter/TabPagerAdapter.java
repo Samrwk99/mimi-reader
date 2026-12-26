@@ -32,6 +32,7 @@ import com.emogoth.android.phone.mimi.fragment.BoardItemListFragment;
 import com.emogoth.android.phone.mimi.fragment.HistoryFragment;
 import com.emogoth.android.phone.mimi.fragment.PostItemsListFragment;
 import com.emogoth.android.phone.mimi.fragment.ThreadDetailFragment;
+import com.emogoth.android.phone.mimi.site.BoardName;
 import com.emogoth.android.phone.mimi.util.Extras;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -221,15 +222,6 @@ public class TabPagerAdapter extends FragmentStateAdapter {
         return null;
     }
 
-    public int getIndex(long threadId) {
-        for (int i = 0; i < tabItems.size(); i++) {
-            if (tabItems.get(i).getId() == threadId) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     public int addItem(TabItem item) {
         return addItem(item, -1);
     }
@@ -307,15 +299,16 @@ public class TabPagerAdapter extends FragmentStateAdapter {
         }
     }
 
-    public int getPositionById(long id) {
-        int index = -1;
+    /** Two boards can have a thread with the same number, so the board counts too. */
+    public int getPositionByThread(String boardName, long threadId) {
+        final long key = BoardName.threadKey(boardName, threadId);
         for (int i = 0; i < tabItems.size(); i++) {
-            if (tabItems.get(i).getId() == id) {
-                index = i;
+            final TabItem item = tabItems.get(i);
+            if (item.getTabType() == TabType.THREAD && item.getThreadKey() == key) {
+                return i;
             }
         }
-
-        return index;
+        return -1;
     }
 
     public int getPositionByStableId(long stableId) {
@@ -325,16 +318,6 @@ public class TabPagerAdapter extends FragmentStateAdapter {
             }
         }
         return -1;
-    }
-
-    public void removeItemById(long id) {
-        int i = getPositionById(id);
-        if (i < 0) {
-            return;
-        }
-
-        tabItems.remove(i);
-        notifyItemRemoved(i);
     }
 
     public List<TabItem> getItems() {
@@ -386,6 +369,16 @@ public class TabPagerAdapter extends FragmentStateAdapter {
 
         public long getId() {
             return id;
+        }
+
+        /** The board of a board or thread tab, or an empty string. */
+        public String getBoardName() {
+            final String name = bundle == null ? null : bundle.getString(Extras.EXTRAS_BOARD_NAME);
+            return name == null ? "" : name;
+        }
+
+        public long getThreadKey() {
+            return BoardName.threadKey(getBoardName(), id);
         }
 
         public long getStableId() {

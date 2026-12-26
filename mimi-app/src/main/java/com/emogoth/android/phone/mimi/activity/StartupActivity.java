@@ -31,10 +31,9 @@ import com.emogoth.android.phone.mimi.autorefresh.RefreshNotification;
 import com.emogoth.android.phone.mimi.db.ArchiveTableConnection;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.RefreshQueueTableConnection;
-import com.emogoth.android.phone.mimi.fourchan.FourChanConnector;
+import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
 import com.emogoth.android.phone.mimi.util.LayoutType;
-import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.mimireader.chanlib.ChanConnector;
 import com.mimireader.chanlib.models.ChanArchive;
@@ -104,13 +103,7 @@ public class StartupActivity extends Activity {
     }
 
     private void fetchArchivesFromNetwork() {
-        ChanConnector chanConnector = new FourChanConnector
-                .Builder()
-                .setCacheDirectory(MimiUtil.getInstance().getCacheDir())
-                .setEndpoint(FourChanConnector.getDefaultEndpoint())
-                .setClient(HttpClientFactory.getInstance().getClient())
-                .setPostEndpoint(FourChanConnector.getDefaultPostEndpoint())
-                .build();
+        ChanConnector chanConnector = Sites.FOURCHAN.connector(HttpClientFactory.getInstance().getClient());
 
         chanConnector.fetchArchives()
                 .subscribeOn(Schedulers.io())

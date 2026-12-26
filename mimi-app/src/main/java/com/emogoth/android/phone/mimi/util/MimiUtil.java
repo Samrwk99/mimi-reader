@@ -58,11 +58,8 @@ import com.emogoth.android.phone.mimi.BuildConfig;
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.StartupActivity;
 import com.emogoth.android.phone.mimi.app.MimiApplication;
-import com.emogoth.android.phone.mimi.db.ArchivedPostTableConnection;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
-import com.emogoth.android.phone.mimi.db.PostTableConnection;
-import com.emogoth.android.phone.mimi.db.models.History;
 import com.emogoth.android.phone.mimi.viewmodel.GalleryItem;
 import com.franmontiel.persistentcookiejar.persistence.CookiePersistor;
 import com.google.android.material.appbar.AppBarLayout;
@@ -78,7 +75,6 @@ import java.io.FileNotFoundException;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -88,9 +84,6 @@ import java.util.concurrent.TimeUnit;
 
 import io.reactivex.Flowable;
 import io.reactivex.Single;
-import io.reactivex.SingleSource;
-import io.reactivex.functions.BiFunction;
-import io.reactivex.functions.Function;
 import okhttp3.Cookie;
 
 /**
@@ -393,39 +386,11 @@ public class MimiUtil {
     }
 
     public static Single<Boolean> removeStalePosts() {
-        return Single.zip(HistoryTableConnection.fetchHistory(), PostTableConnection.fetchThreadIds(), (BiFunction<List<History>, List<Long>, List<Long>>) (histories, longs) -> {
-            if (longs.size() == 0) {
-                return Collections.emptyList();
-            }
-
-            List<Long> staleIds = new ArrayList<>(longs.size());
-            for (Long id : longs) {
-                boolean found = false;
-                for (History history : histories) {
-                    if (history.getThreadId() == id) {
-                        found = true;
-                        break;
-                    }
-                }
-
-                if (!found) {
-                    staleIds.add(id);
-                }
-            }
-            return staleIds;
-        })
-                .flatMap((Function<List<Long>, SingleSource<Boolean>>) ids -> {
-                    if (ids.size() == 0) {
-                        return Single.just(true);
-                    }
-
-                    return PostTableConnection.removeThreads(ids)
-                            .flatMap(removed -> ArchivedPostTableConnection.removeThreads(ids));
-                }).onErrorReturn(throwable -> {
+        return HistoryTableConnection.removeStalePosts()
+                .onErrorReturn(throwable -> {
                     Log.e(LOG_TAG, "Error removing stale posts", throwable);
                     return false;
                 });
-
     }
 
     @Nullable

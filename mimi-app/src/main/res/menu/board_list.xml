@@ -25,6 +25,11 @@
         mimi:showAsAction="ifRoom" />
 
     <item
+        android:id="@+id/image_boards_menu"
+        android:title="@string/image_boards"
+        mimi:showAsAction="never" />
+
+    <item
         android:id="@+id/manage_boards_menu"
         android:title="@string/manage_boards"
         mimi:showAsAction="never" />

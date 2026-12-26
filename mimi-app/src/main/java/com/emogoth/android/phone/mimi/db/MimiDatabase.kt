@@ -39,6 +39,10 @@ abstract class MimiDatabase : RoomDatabase() {
         @Volatile
         private var instance: MimiDatabase? = null
 
+        /**
+         * 4chan's storage. Its layout must stay at version 23, so that versions of the app without
+         * other image boards can keep opening it. SiteStorage holds every other site.
+         */
         @JvmStatic
         fun getInstance(): MimiDatabase? {
             if (instance == null) {

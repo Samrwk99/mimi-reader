@@ -124,7 +124,7 @@ class RefreshScheduler2 private constructor() {
                                 if (historyId == null) {
                                     Single.just(false)
                                 } else {
-                                    RefreshQueueTableConnection.addItem(historyId, history.threadSize, 0, history.lastAccess)
+                                    RefreshQueueTableConnection.addItem(boardName, historyId, history.threadSize, 0, history.lastAccess)
                                 }
                             }
                         }

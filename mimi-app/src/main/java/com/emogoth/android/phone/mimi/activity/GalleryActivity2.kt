@@ -17,8 +17,8 @@ import androidx.preference.PreferenceManager
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.databinding.ActivityGallery2Binding
-import com.emogoth.android.phone.mimi.fourchan.FourChanConnector
 import com.emogoth.android.phone.mimi.service.BatchDownloadWorker
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.*
 import com.emogoth.android.phone.mimi.util.GalleryScrollReceiver.Companion.SCROLL_ID_FLAG
 import com.emogoth.android.phone.mimi.view.gallery.GalleryGrid
@@ -27,7 +27,6 @@ import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.snackbar.Snackbar
-import com.mimireader.chanlib.ChanConnector
 import io.reactivex.SingleObserver
 import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.disposables.Disposable
@@ -113,12 +112,7 @@ class GalleryActivity2 : AppCompatActivity() {
         toolbar.setNavigationIcon(R.drawable.ic_nav_arrow_back)
         toolbar.setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
 
-        val chanConnector = FourChanConnector.Builder()
-                .setCacheDirectory(MimiUtil.getInstance().cacheDir)
-                .setEndpoint(FourChanConnector.getDefaultEndpoint())
-                .setPostEndpoint(FourChanConnector.getDefaultPostEndpoint())
-                .setClient(HttpClientFactory.getInstance().client)
-                .build<ChanConnector>()
+        val chanConnector = Sites.FOURCHAN.connector(HttpClientFactory.getInstance().client)
 
         val prefs = PreferenceManager.getDefaultSharedPreferences(MimiApplication.instance)
         val audioLock = prefs.getBoolean(getString(R.string.webm_audio_lock_pref), false)
@@ -201,7 +195,7 @@ class GalleryActivity2 : AppCompatActivity() {
                 } else if (pos >= 0) {
                     val intent = Intent()
                     intent.setAction(GalleryScrollReceiver.createIntentFilter(viewModel.boardName, viewModel.threadId))
-                    intent.putExtra(SCROLL_ID_FLAG, galleryItems[pos].id)
+                    intent.putExtra(SCROLL_ID_FLAG, FileIds.postId(galleryItems[pos].id))
 
                     sendBroadcast(intent)
 //                    BusProvider.getInstance().post(GalleryPagerScrolledEvent(galleryItems[pos].id))

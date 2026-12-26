@@ -13,7 +13,7 @@ class GalleryDataSource : ChanDataSource() {
     /** The copy of the thread on the phone. It has no posts when the thread was never saved. */
     fun savedThread(boardName: String, threadId: Long): Single<ChanThread> {
         return Single.zip(
-                PostTableConnection.fetchThread(threadId)
+                PostTableConnection.fetchThread(boardName, threadId)
                         .map(PostTableConnection.mapDbPostsToChanThread(boardName, threadId)),
                 ArchivedPostTableConnection.getPosts(boardName, threadId),
                 BiFunction { thread, archivedPosts -> withArchiveLinks(boardName, threadId, thread, archivedPosts) })
