@@ -18,6 +18,7 @@ package com.emogoth.android.phone.mimi.fragment;
 
 import android.os.Bundle;
 
+import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 
 import com.emogoth.android.phone.mimi.activity.MimiActivity;
@@ -63,7 +64,15 @@ public abstract class MimiFragmentBase extends Fragment {
     public abstract String getPageName(); // for logging
 
     public void initMenu() {
-        // empty
+        if (getActivity() instanceof MimiActivity) {
+            ((MimiActivity) getActivity()).showSite(getSiteId());
+        }
+    }
+
+    /** The site this screen shows, or null when it belongs to none. */
+    @Nullable
+    public String getSiteId() {
+        return null;
     }
 
     public int getMenuRes() {

@@ -26,6 +26,7 @@ import com.emogoth.android.phone.mimi.fragment.MimiFragmentBase
 import com.emogoth.android.phone.mimi.fragment.PostItemsListFragment
 import com.emogoth.android.phone.mimi.interfaces.*
 import com.emogoth.android.phone.mimi.site.BoardName
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.Extras
 import com.emogoth.android.phone.mimi.util.OpenThreads
 import com.emogoth.android.phone.mimi.util.Pages
@@ -65,6 +66,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
     private val pageChangeCallback = object : ViewPager2.OnPageChangeCallback() {
         override fun onPageSelected(position: Int) {
             updateCurrentFragment(position)
+            updateSiteBar()
             refreshBackNavigationState()
         }
     }
@@ -163,6 +165,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
 
     override fun onResume() {
         super.onResume()
+        updateSiteBar()
         startDatabaseObserver()
         if (currentFragment != null) {
             setFabVisibility(currentFragment?.showFab() ?: false)
@@ -248,6 +251,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             tabPagerAdapter?.setItemAtIndex(1, tabItem)
         }
         tabs_pager.setCurrentItem(1, true)
+        updateSiteBar()
     }
 
     private fun updateCurrentFragment(position: Int) {
@@ -330,6 +334,22 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             Snackbar.make(tabs_pager, R.string.tab_limit_reached, Snackbar.LENGTH_LONG).show()
         }
         updateOpenTabs()
+        updateSiteBar()
+    }
+
+    override fun showSite(siteId: String?) = updateSiteBar()
+
+    /** Once a tab shows another site than 4chan, the bar names the site of whichever tab is open. */
+    private fun updateSiteBar() {
+        val tabs = tabPagerAdapter?.items.orEmpty()
+        val onlyFourChan = tabs.mapNotNull(::siteOf).all { it == Sites.FOURCHAN_ID }
+        setSiteBar(if (onlyFourChan) null else tabs.getOrNull(tabs_pager.currentItem)?.let(::siteOf))
+    }
+
+    private fun siteOf(tab: TabPagerAdapter.TabItem): String? = when (tab.tabType) {
+        TabPagerAdapter.TabType.BOARDS -> Sites.current.id
+        TabPagerAdapter.TabType.POSTS, TabPagerAdapter.TabType.THREAD -> Sites.of(tab.boardName).id
+        else -> null
     }
 
     private fun updateOpenTabs() {
@@ -424,6 +444,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
                 tabPagerAdapter?.removeItemAtIndex(pos)
                 updateOpenTabs()
                 tabs_pager.setCurrentItem(newPos, false)
+                updateSiteBar()
                 if (showSnackbar) {
                     Snackbar.make(tabs_pager, R.string.closing_tab, Snackbar.LENGTH_SHORT).show()
                 }
@@ -520,6 +541,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
             tabPagerAdapter?.setItemAtIndex(1, tabItem)
         }
         tabs_pager.setCurrentItem(1, false)
+        updateSiteBar()
     }
 
     override fun onNewIntent(intent: Intent) {

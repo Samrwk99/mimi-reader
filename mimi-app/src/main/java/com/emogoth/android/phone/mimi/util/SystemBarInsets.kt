@@ -66,8 +66,15 @@ object SystemBarInsets {
             applyPadding(root, left = true, top = topBar == null, right = true, bottom = true)
         }
 
-        topInsetTarget?.let {
+        // The bar with the site's name is above the toolbar, so it makes room for both while shown.
+        val siteBar: View? = activity.findViewById(R.id.site_bar)
+        siteBar?.let {
             applyPadding(it, left = false, top = true, right = false, bottom = false)
+        }
+        topInsetTarget?.let {
+            applyPadding(it, left = false, top = true, right = false, bottom = false) {
+                siteBar?.visibility != View.VISIBLE
+            }
         }
     }
 
@@ -86,7 +93,8 @@ object SystemBarInsets {
             left: Boolean,
             top: Boolean,
             right: Boolean,
-            bottom: Boolean
+            bottom: Boolean,
+            isTopmost: () -> Boolean = { true }
     ) {
         ViewCompat.setOnApplyWindowInsetsListener(view) { target, windowInsets ->
             val original = initialPaddings.getOrPut(target) {
@@ -97,7 +105,7 @@ object SystemBarInsets {
             )
             target.setPadding(
                     original.left + if (left) bars.left else 0,
-                    original.top + if (top) bars.top else 0,
+                    original.top + if (top && isTopmost()) bars.top else 0,
                     original.right + if (right) bars.right else 0,
                     original.bottom + if (bottom) bars.bottom else 0
             )

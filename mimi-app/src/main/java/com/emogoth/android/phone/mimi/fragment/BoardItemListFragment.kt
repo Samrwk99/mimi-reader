@@ -849,9 +849,12 @@ class BoardItemListFragment
 
     override fun canHandleBack(): Boolean = boardOrderListVisible
 
+    override fun getSiteId(): String = shownSite.id
+
     private fun setupToolBar() {
         if (activity is MimiActivity) {
             val activity = activity as MimiActivity?
+            activity?.showSite(siteId)
             activity?.supportActionBar?.setTitle(R.string.app_name)
             activity?.supportActionBar?.subtitle = shownSite.name.takeIf { shownSite.id != Sites.FOURCHAN_ID }
         }

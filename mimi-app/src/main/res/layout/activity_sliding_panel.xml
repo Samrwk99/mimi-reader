@@ -5,10 +5,18 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <FrameLayout
+    <LinearLayout
         style="?defaultLayoutBackground"
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+    <include layout="@layout/site_bar" />
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
 
         <androidx.slidingpanelayout.widget.SlidingPaneLayout
             android:id="@+id/panel_layout"
@@ -69,6 +77,8 @@
             app:layout_behavior="com.emogoth.android.phone.mimi.util.ScrollAwareFABBehavior" />
 
     </FrameLayout>
+
+    </LinearLayout>
 
     <FrameLayout
         android:id="@+id/nav_drawer"

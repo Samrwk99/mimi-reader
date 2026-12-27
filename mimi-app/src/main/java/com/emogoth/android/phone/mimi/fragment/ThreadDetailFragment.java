@@ -428,6 +428,11 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     }
 
     @Override
+    public String getSiteId() {
+        return Sites.of(boardName).getId();
+    }
+
+    @Override
     public void initMenu() {
         super.initMenu();
 
