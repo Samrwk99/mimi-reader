@@ -23,12 +23,22 @@ data class SiteConfig(
         /** Where vichan sites keep files and thumbnails, when that isn't the site itself. */
         val fileHost: String = "",
         val thumbHost: String = "",
-        /** File ending of vichan image thumbnails. Empty when they keep the picture's own ending. */
+        /**
+         * File ending of vichan image thumbnails. Empty when they keep the picture's own ending. Kinds
+         * of files that differ from the rest follow it, as in ".webp;.gif=.gif".
+         */
         val thumbExt: String = "",
         /** Whether the site has published a board list before, so a missing one is only a hiccup. */
         val listsBoards: Boolean = false,
         /** The part of a thread's address between board and number, which vichan sites can change. */
         val threadFolder: String = "res") {
+
+    /** The ending most thumbnails have, or empty when they keep the picture's own. */
+    val usualThumbExt: String get() = thumbExt.substringBefore(';')
+
+    /** Kinds of files whose thumbnails have another ending than the rest. */
+    val oddThumbExts: Map<String, String> get() = thumbExt.split(';').drop(1).filter { '=' in it }
+            .associate { it.substringBefore('=') to it.substringAfter('=') }
 
     fun toJson(): JsonObject = JsonObject().apply {
         addProperty("id", id)

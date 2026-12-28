@@ -41,6 +41,7 @@ class AddSiteDialog : DialogFragment() {
     private var work: Disposable? = null
     private var found: SiteDetector.Found? = null
     private var checkedSite: String? = null
+    private var backFromCheck = false
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val padding = (20 * resources.displayMetrics.density).toInt()
@@ -85,7 +86,10 @@ class AddSiteDialog : DialogFragment() {
     override fun onStart() {
         super.onStart()
         // Set here, because the usual way closes the dialog on every tap.
-        button()?.setOnClickListener { if (found == null) check() else add() }
+        button()?.setOnClickListener {
+            backFromCheck = false
+            if (found == null) check() else add()
+        }
         updateButton()
     }
 
@@ -93,7 +97,9 @@ class AddSiteDialog : DialogFragment() {
         super.onResume()
         val site = checkedSite ?: return
         checkedSite = null
-        if (!SiteChecks.isWaitingSite(site)) check()
+        if (SiteChecks.isWaitingSite(site)) return
+        backFromCheck = true
+        check()
     }
 
     override fun onDestroyView() {
@@ -215,6 +221,12 @@ class AddSiteDialog : DialogFragment() {
 
     private fun showError(error: Throwable) {
         val check = SiteChecks.find(error)
+        if (check != null && backFromCheck) {
+            // Opening the page over and over wouldn't tell the user what is wrong.
+            backFromCheck = false
+            status.text = getString(R.string.site_check_not_passed, check.answer)
+            return
+        }
         if (check != null) {
             status.setText(R.string.site_check_again)
             Sites.tryOut(check.url.toHttpUrl().host)

@@ -24,11 +24,15 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.MimeTypeMap;
 import android.widget.AdapterView;
@@ -51,6 +55,7 @@ import androidx.lifecycle.ViewModelProvider;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.TextView;
 import androidx.preference.PreferenceManager;
 import com.emogoth.android.phone.mimi.fourchan.PostingProtocol;
@@ -85,10 +90,13 @@ import com.bumptech.glide.Glide;
 import com.emogoth.android.phone.mimi.site.engine.SiteEngine;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
+import com.emogoth.android.phone.mimi.util.KeyboardSpace;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.ResourceUtils;
 import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.emogoth.android.phone.mimi.view.IconTextView;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.mimireader.chanlib.ChanConnector;
@@ -152,6 +160,20 @@ public class PostFragment extends BottomSheetDialogFragment {
                 openSitePage.setVisibility(View.GONE);
                 showPostError(getString(R.string.site_send_again));
             });
+    // The form can also be sent from the site's own page, which says what became of it.
+    private final ActivityResultLauncher<Intent> siteForm = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (submission == null || openSitePage == null) return;
+                final Intent posted = result.getData();
+                final long post = posted == null ? 0 : posted.getLongExtra(SiteWindowActivity.EXTRA_POST, 0);
+                if (post <= 0) {
+                    showPostError(getString(R.string.site_page_closed));
+                    return;
+                }
+                openSitePage.setVisibility(View.GONE);
+                final long thread = this.isNewPost ? posted.getLongExtra(SiteWindowActivity.EXTRA_THREAD, post) : threadId;
+                submission.submit(Single.just(new PostingProtocol.Receipt(thread, post)));
+            });
     private Disposable siteQuestion;
     private ImageView attachedImage;
     private PostListener postListener;
@@ -162,6 +184,11 @@ public class PostFragment extends BottomSheetDialogFragment {
     private AppCompatTextView attachImageButton;
     private AppCompatTextView sageButton;
     private boolean formCleared = false;
+
+    /** Tells that the text is worth keeping even when the user closes the form without typing. */
+    static final String EXTRA_TEXT_TOUCHED = "post_text_touched";
+    // Until the user changes it, the text is only what "Reply" put there.
+    private boolean textTouched = false;
     private View sendButton;
     private View cancelButton;
     private AppCompatSpinner flagSelector;
@@ -343,11 +370,37 @@ public class PostFragment extends BottomSheetDialogFragment {
         }));
 
         commentField.requestFocus();
+        final Window window = getDialog() == null ? null : getDialog().getWindow();
+        if (window != null) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            // The sheet isn't there yet, and the space around it is what counts.
+            view.post(() -> {
+                final View area = getDialog() == null ? null : getDialog().findViewById(com.google.android.material.R.id.coordinator);
+                if (area != null) view.getViewTreeObserver().addOnPreDrawListener(new KeyboardSpace(view, area, this::showCursor));
+            });
+        }
 
         if (!TextUtils.isEmpty(comment)) {
             commentField.setText(comment);
             commentField.setSelection(comment.length());
         }
+        commentField.addTextChangedListener(new TextWatcher() {
+            private String replaced = "";
+
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {
+                replaced = text.subSequence(start, start + count).toString();
+            }
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {
+                // Keyboards sometimes put the same word back by themselves.
+                if (!replaced.contentEquals(text.subSequence(start, start + count))) textTouched = true;
+            }
+
+            @Override
+            public void afterTextChanged(Editable text) {}
+        });
 
         attachedImage = view.findViewById(R.id.attached_image);
 
@@ -632,6 +685,12 @@ public class PostFragment extends BottomSheetDialogFragment {
         return CaptchaDialog.newInstance(board, thread);
     }
 
+    /** The form just got smaller or larger, which can leave the line being typed out of sight. */
+    private void showCursor() {
+        final View typing = getView() == null ? null : getView().findFocus();
+        if (typing instanceof EditText) ((EditText) typing).bringPointIntoView(((EditText) typing).getSelectionStart());
+    }
+
     private void setSending(boolean sending) {
         setCancelable(!sending);
         if (getView() != null) setEnabledRecursively(getView(), !sending);
@@ -668,6 +727,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         comment = null;
         subject = null;
         email = null;
+        textTouched = false;
 
         clearAttachedImage();
     }
@@ -681,6 +741,10 @@ public class PostFragment extends BottomSheetDialogFragment {
         // each other when a child CAPTCHA window takes focus on Android 10.
         // The sheet's own content still determines the visible form height.
         getDialog().getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        // In one piece above the keyboard, however long the text gets.
+        final BottomSheetBehavior<?> sheet = ((BottomSheetDialog) getDialog()).getBehavior();
+        sheet.setSkipCollapsed(true);
+        sheet.setState(BottomSheetBehavior.STATE_EXPANDED);
 
         if (MimiUtil.getInstance().isLoggedIn()) {
             disableCaptcha();
@@ -729,6 +793,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         outState.putInt(Extras.EXTRAS_THREAD_SIZE, threadSize);
 
         outState.putString(Extras.EXTRAS_POST_COMMENT, comment);
+        outState.putBoolean(EXTRA_TEXT_TOUCHED, textTouched);
         outState.putString(EXTRA_SUBJECT, subject);
         outState.putString(EXTRA_EMAIL, email);
         outState.putString(EXTRA_NAME, name);
@@ -740,6 +805,14 @@ public class PostFragment extends BottomSheetDialogFragment {
         super.onSaveInstanceState(outState);
     }
 
+    /** The user has set nothing here, so there is nothing to keep for next time. */
+    public boolean isUntouched() {
+        return !textTouched && TextUtils.isEmpty(name) && TextUtils.isEmpty(email) && TextUtils.isEmpty(subject)
+                && TextUtils.isEmpty(imagePath) && spoilerValue == null
+                && (TextUtils.isEmpty(selectedFlag) || "0".equals(selectedFlag));
+    }
+
+    /** For the next time the form is opened. Text that only "Reply" put there isn't part of it. */
     public Bundle saveState() {
         saveFormData();
 
@@ -749,7 +822,8 @@ public class PostFragment extends BottomSheetDialogFragment {
         state.putString(Extras.EXTRAS_BOARD_TITLE, boardTitle);
         state.putInt(Extras.EXTRAS_THREAD_SIZE, threadSize);
 
-        state.putString(Extras.EXTRAS_POST_COMMENT, comment);
+        state.putString(Extras.EXTRAS_POST_COMMENT, textTouched ? comment : "");
+        state.putBoolean(EXTRA_TEXT_TOUCHED, textTouched);
         state.putString(EXTRA_SUBJECT, subject);
         state.putString(EXTRA_EMAIL, email);
         state.putString(EXTRA_NAME, name);
@@ -778,6 +852,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         threadSize = bundle.getInt(Extras.EXTRAS_THREAD_SIZE, 0);
 
         this.comment = bundle.getString(Extras.EXTRAS_POST_COMMENT, "");
+        textTouched = bundle.getBoolean(EXTRA_TEXT_TOUCHED, !TextUtils.isEmpty(this.comment));
 
         if (bundle.containsKey(Extras.EXTRAS_POST_REPLY)) {
             String replyText = bundle.getString(Extras.EXTRAS_POST_REPLY);
@@ -942,6 +1017,8 @@ public class PostFragment extends BottomSheetDialogFragment {
         if (TextUtils.isEmpty(comment) && TextUtils.isEmpty(imagePath)) {
             showPostError(getString(R.string.post_empty)); return;
         }
+        // If it doesn't go through, the text has to be there again.
+        textTouched = true;
         if (addedSite() != null) {
             askSite(null);
             return;
@@ -1011,6 +1088,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         if (captcha instanceof Captcha.Page) {
             showPostError(getString(R.string.site_page_needed));
             offerSitePage(null);
+            openSitePage.performClick();
             return;
         }
         final SiteCaptchaDialog dialog = SiteCaptchaDialog.create(captcha, refusal);
@@ -1037,18 +1115,22 @@ public class PostFragment extends BottomSheetDialogFragment {
                 return;
             }
         }
-        final Draft draft = new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
-                orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null);
+        final Draft draft = draft(files);
         showPostError(getString(R.string.site_sending_post));
         submission.submit(Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).post(draft, answer)));
         if (postListener != null) postListener.onStartPost();
+    }
+
+    private Draft draft(List<File> files) {
+        return new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
+                orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null);
     }
 
     private static String orEmpty(String text) {
         return text == null ? "" : text;
     }
 
-    /** After a refusal, the site's own page is always one tap away, with the text ready to paste. */
+    /** After a refusal, the site's own page is always one tap away, with everything filled in. */
     private void offerSitePage(@Nullable Throwable error) {
         final AddedSite site = addedSite();
         if (site == null || openSitePage == null) return;
@@ -1061,12 +1143,11 @@ public class PostFragment extends BottomSheetDialogFragment {
         openSitePage.setOnClickListener(view -> openSitePage(site, page, check != null, check != null || refusedPage != null));
     }
 
-    /** Opens the site in the app, either for a check or, with the text ready to paste, to post there. */
+    /** Opens the site in the app, either for a check or, with everything filled in, to post there. */
     private void openSitePage(AddedSite site, String page, boolean closesItself, boolean isCheck) {
         saveFormData();
-        final Intent intent = SiteWindowActivity.intent(requireContext(), site.getId(), page, closesItself);
         if (isCheck) {
-            siteCheck.launch(intent);
+            siteCheck.launch(SiteWindowActivity.intent(requireContext(), site.getId(), page, closesItself));
             return;
         }
         if (!TextUtils.isEmpty(comment)) {
@@ -1074,7 +1155,7 @@ public class PostFragment extends BottomSheetDialogFragment {
                     requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("post", comment));
         }
-        startActivity(intent);
+        siteForm.launch(SiteWindowActivity.formIntent(requireContext(), site.getId(), page, draft(attachedFiles())));
     }
 
     /** The line in the form is easy to miss, so what an added site says is also shown on its own. */

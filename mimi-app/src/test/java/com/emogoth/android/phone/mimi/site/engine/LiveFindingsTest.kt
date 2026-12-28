@@ -51,6 +51,12 @@ class LiveFindingsTest {
         assertFalse(SiteHttp.looksLikeCheck(200, page))
         assertTrue(SiteHttp.looksLikeCheck(200, "<html><script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1\"></script></html>"))
         assertTrue(SiteHttp.looksLikeCheck(200, "<html><title>Making sure you&#39;re not a bot!</title></html>"))
+        // A front page can use the words for something else, like the name of the captcha for posts.
+        val front = "<html><title>A site</title><script src=\"/js/mcchallenge.js\"></script>" + "<a href=\"/b/\">b</a>".repeat(12) + "</html>"
+        assertFalse(SiteHttp.looksLikeCheck(200, front))
+        assertTrue(SiteHttp.looksLikeCheck(200, "<html><title>McChallenge</title></html>"))
+        assertFalse(SiteHttp.looksLikeCheck(200, "<html><title>McChallenge</title></html>", passed = true))
+        assertTrue(SiteHttp.looksLikeCheck(200, "<html><script>window._cf_chl_opt = {}</script></html>", passed = true))
     }
 
     // ---- boards
@@ -99,6 +105,84 @@ class LiveFindingsTest {
         assertEquals("", VichanEngine.learnFrom(page, config).thumbExt)
         val all = org.jsoup.Jsoup.parse(pair("1.jpg", "1.png") + pair("2.gif", "2.png") + pair("3.png", "3.png"), "https://s.test/b/")
         assertEquals(".png", VichanEngine.learnFrom(all, config).thumbExt)
+    }
+
+    @Test
+    fun kindsOfPicturesMayHaveTheirOwnThumbnails() {
+        fun page(vararg files: Pair<String, String>) = org.jsoup.Jsoup.parse(files.joinToString("") { (name, thumb) ->
+            "<a href=\"/b/src/$name\"><img src=\"/b/thumb/$thumb\"></a>" }, "https://s.test/b/")
+        val config = SiteConfig("s.test", EngineType.VICHAN, "https://s.test")
+        // Everything becomes webp, but moving pictures stay what they are.
+        val mixed = VichanEngine.learnFrom(page("1.jpg" to "1.webp", "2.png" to "2.webp", "3.gif" to "3.gif"), config)
+        assertEquals(".webp", mixed.usualThumbExt)
+        assertEquals(mapOf(".gif" to ".gif"), mixed.oddThumbExts)
+        // A page without some of them doesn't undo what is known.
+        assertEquals(mixed, VichanEngine.learnFrom(page("4.gif" to "4.gif"), mixed))
+        assertEquals(mixed, VichanEngine.learnFrom(page("5.jpg" to "5.webp"), mixed))
+        assertEquals(mixed, SiteConfig.fromJson(mixed.toJson()))
+        // Pictures keep their ending, except webp.
+        val kept = VichanEngine.learnFrom(page("1.jpg" to "1.jpg", "2.jpg" to "2.jpg", "3.png" to "3.png", "4.webp" to "4.jpg"), config)
+        assertEquals("", kept.usualThumbExt)
+        assertEquals(mapOf(".webp" to ".jpg"), kept.oddThumbExts)
+
+        // Videos normally have jpg thumbnails, and may open in a player.
+        val videos = VichanEngine.learnFrom(page("1.jpg" to "1.webp", "2.mp4" to "2.webp"), config)
+        assertEquals(mapOf(".mp4" to ".webp"), videos.oddThumbExts)
+        val player = org.jsoup.Jsoup.parse("<a href=\"/player.php?v=/b/src/1.webm&t=x\"><img src=\"/b/thumb/1.jpg\"></a>", "https://s.test/b/")
+        assertEquals("", VichanEngine.learnFrom(player, config).thumbExt)
+
+        site.json("/b/res/10.json", """{"posts":[{"no":10,"resto":0,"time":1,"tim":"1","ext":".gif","filename":"a","tn_w":10,"tn_h":10,
+            "extra_files":[{"tim":"2","ext":".jpg","filename":"b","tn_w":10,"tn_h":10},{"tim":"3","ext":".mp3","filename":"c","tn_w":10,"tn_h":10},
+            {"tim":"external/b/src/4","ext":".png","filename":"d","tn_w":10,"tn_h":10},
+            {"tim":"/177/6/5","ext":".jpg","filename":"e","tn_w":10,"tn_h":10}]}]}""")
+        val engine = VichanEngine(site.config(EngineType.VICHAN).copy(thumbExt = mixed.thumbExt), site.http())
+        val files = SiteFiles.of(engine.thread("b", 10).single())
+        assertEquals(listOf("/b/thumb/1.gif", "/b/thumb/2.webp", "", "/external/b/thumb/4.webp", "/thumb/177/6/5.webp"), files.map { it.thumb.removePrefix(site.address) })
+        assertEquals(listOf("/external/b/src/4.png", "/src/177/6/5.jpg"), files.takeLast(2).map { it.url.removePrefix(site.address) })
+    }
+
+    @Test
+    fun findsBoardsBehindABareFrontPage() {
+        site.html("/", "<html><title>A site</title><a href=\"about\">about</a><a href=\"new\">new</a></html>")
+        site.html("/new/index.html", "<div class=\"boardlist\"><a href=\"/new/\">New</a><a href=\"/lounge/\">/lounge/ \u2014 Lounge<span class=\"badge\">0</span></a></div>")
+        site.json("/new/catalog.json", """[{"threads":[{"no":1,"resto":0,"time":1}],"page":0}]""")
+        val found = SiteDetector(site.client).detect(site.address)
+        assertEquals(EngineType.VICHAN, found.config.engine)
+        assertEquals(listOf("New", "Lounge"), found.boards.map { it.title })
+        assertTrue(found.config.listsBoards)
+    }
+
+    @Test
+    fun boardListsMayLeaveOutTheSlash() {
+        val page = org.jsoup.Jsoup.parse("<div class=\"boardlist\"><a href=\"/new\">new</a><a href=\"/mod.php\">key</a><a href=\"/\">Home</a></div>" +
+                "<a href=\"/new/catalog.html\">Catalog</a>", "https://s.test/new/index.html")
+        assertEquals(listOf("new"), VichanEngine.boardLinks(page).map { it.name })
+        assertEquals("/new/", VichanEngine.boardLinks(page).single().title)
+    }
+
+    @Test
+    fun aCaptchaForTheHiddenAddressIsNotAskedForHere() {
+        fun form(note: String) = "<form name=\"post\" action=\"/post.php\"><table><tr><th>Captcha $note</th><td><input name=\"captcha\"></td></tr></table><textarea name=\"body\"></textarea></form>"
+        site.html("/b/index.html", form("Tor Only"))
+        assertEquals(Captcha.None, vichan.captcha("b", 0))
+        site.html("/b/index.html", form(""))
+        assertTrue(vichan.captcha("b", 0) is Captcha.Page)
+    }
+
+    @Test
+    fun aSiteWithoutThreadsIsStillRecognised() {
+        assertEquals(EngineType.VICHAN, SiteDetector.engineOf(com.google.gson.JsonParser.parseString("[{\"page\":0}]")))
+    }
+
+    @Test
+    fun jschanMayUseAnotherCompanysCaptcha() {
+        site.json("/b/settings.json", """{"captchaMode":1,"maxFiles":3}""")
+        site.html("/b/index.html", "<form action=\"/forms/board/b/post\"><div class=\"h-captcha\" data-sitekey=\"key\"></div></form>")
+        val engine = JschanEngine(site.config(EngineType.JSCHAN), site.http())
+        val captcha = engine.captcha("b", 0) as Captcha.Widget
+        assertEquals(Captcha.Provider.HCAPTCHA, captcha.provider)
+        assertEquals("key", captcha.siteKey)
+        assertEquals(Captcha.None, engine.captcha("b", 5))
     }
 
     private val threadPage = """<form name="postcontrols"><div id="thread_10"><p class="fileinfo">File: <a href="/b/src/1.png">1.png</a>
@@ -291,5 +375,23 @@ class LiveFindingsTest {
         val before = site.requests.count { it.path == "/.api/replyThread" }
         assertThrows(PostRefusedException::class.java) { engine.post(draft(emptyList()), CaptchaAnswer("", listOf("x"))) }
         assertEquals(before, site.requests.count { it.path == "/.api/replyThread" })
+    }
+
+    @Test
+    fun aPageOfTheSiteInPlaceOfDataIsNoCheck() {
+        // Some sites send visitors to their front page for anything that isn't there.
+        val front = "<html><title>A site</title><div class=\"boardlist\">" + ('a'..'l').joinToString("") { "<a href=\"/$it/\">$it</a>" } + "</div></html>"
+        site.html("/b/catalog.json", front)
+        site.html("/b/catalog.html", "<html>" + front)
+        val http = SiteHttp(site.client, "fresh.test", site.address)
+        val missing = assertThrows(retrofit2.HttpException::class.java) { http.json(http.url("b", "catalog.json")) }
+        assertEquals(404, missing.code())
+        // A bare page may be a check that the app doesn't know, and says what it was.
+        site.html("/b/catalog.json", "<html><title>Hold on</title></html>")
+        val check = assertThrows(BrowserCheckException::class.java) { http.json(http.url("b", "catalog.json")) }
+        assertEquals("200, Hold on", check.answer)
+        // Once the user has been there, asking again wouldn't change anything.
+        com.emogoth.android.phone.mimi.site.SiteChecks.passed("fresh.test")
+        assertThrows(retrofit2.HttpException::class.java) { http.json(http.url("b", "catalog.json")) }
     }
 }

@@ -5,6 +5,7 @@ import com.emogoth.android.phone.mimi.site.TextRules
 import com.mimireader.chanlib.models.ChanBoard
 import com.mimireader.chanlib.models.ChanPost
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 import java.io.File
 import java.io.IOException
 
@@ -106,6 +107,15 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
     // Boards where a post was refused for lack of a captcha that the site hadn't announced.
     private val demanded = HashSet<String>()
 
+    /** A captcha from another company, shown in [form] on the page at [url]. */
+    protected fun widget(form: Element, url: String): Captcha? {
+        for ((selector, provider) in WIDGETS) {
+            val key = form.selectFirst(selector)?.attr("data-sitekey")
+            if (!key.isNullOrEmpty()) return Captcha.Widget(provider, key, url)
+        }
+        return null
+    }
+
     protected fun captchaDemanded(board: String): Boolean = synchronized(demanded) { board in demanded }
 
     /** Turns a site's message into an error, and remembers when it was about a missing captcha. */
@@ -150,6 +160,9 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
     }
 
     private companion object {
+        val WIDGETS = listOf(".h-captcha[data-sitekey]" to Captcha.Provider.HCAPTCHA,
+                ".cf-turnstile[data-sitekey]" to Captcha.Provider.TURNSTILE,
+                ".g-recaptcha[data-sitekey]" to Captcha.Provider.RECAPTCHA)
         const val MAX_MESSAGE = 1000
         const val MAX_QUOTE = 150
         val TERMS = Regex("disclaimer|terms|/tos", RegexOption.IGNORE_CASE)

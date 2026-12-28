@@ -230,7 +230,7 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
         } catch (e: BrowserCheckException) {
             // Kohlchan only checks people who post, so its other pages would show nothing to pass.
             throw if (config.id == KOHLCHAN) PostRefusedException(CHECK_FIRST, http.resolve(KOHLCHAN_CHECK))
-                else if (draft != null) BrowserCheckException(config.id, dataUrl(draft.board, draft.threadId).toString()) else e
+                else if (draft != null) BrowserCheckException(config.id, dataUrl(draft.board, draft.threadId).toString(), e.answer) else e
         }
     }
 

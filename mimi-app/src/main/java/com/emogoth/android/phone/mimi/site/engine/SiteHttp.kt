@@ -1,6 +1,7 @@
 package com.emogoth.android.phone.mimi.site.engine
 
 import com.emogoth.android.phone.mimi.util.InvalidApiResponseException
+import com.emogoth.android.phone.mimi.site.SiteChecks
 import com.google.gson.JsonElement
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
@@ -29,8 +30,11 @@ import java.util.concurrent.TimeUnit
 /** "https://example.org", with the port only when it is an unusual one. */
 internal fun origin(url: HttpUrl): String = url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().trimEnd('/')
 
-/** The site answered with a page that checks the browser. The user has to pass it at [url]. */
-class BrowserCheckException(val siteId: String, val url: String) : IOException("$siteId wants to check your browser first") {
+/**
+ * The site answered with a page that checks the browser. The user has to pass it at [url]. [answer]
+ * is what the app got, for when that doesn't help.
+ */
+class BrowserCheckException(val siteId: String, val url: String, val answer: String = "") : IOException("$siteId wants to check your browser first") {
     /** False once the check has been noted, so an old error can't bring it back. */
     @Volatile
     internal var counts = true
@@ -121,7 +125,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
         val elsewhere = deliver(request.build(), repeatable).use { response ->
             val end = response.request.url
             val text = response.body?.bytes()?.toString(charset).orEmpty()
-            if (wantsCheck(response) || looksLikeCheck(response.code, text)) throw BrowserCheckException(siteId, referer)
+            if (wantsCheck(response) || looksLikeCheck(response.code, text, SiteChecks.wasPassed(siteId))) throw BrowserCheckException(siteId, referer, describe(response.code, text))
             // A site that has moved to another address only said so, and hasn't read the post yet.
             if (moved || response.request.method == "POST" || end.host == url.host || end.encodedPath != url.encodedPath) {
                 return Reply(response.code, text, parseOrNull(text), end)
@@ -167,11 +171,15 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
 
     private fun requireAnswer(response: Response, body: String, url: HttpUrl, wantsData: Boolean) {
         val html = body.trimStart().startsWith("<")
-        if (wantsCheck(response) || looksLikeCheck(response.code, body)
+        val passed = SiteChecks.wasPassed(siteId)
+        // One of the site's own pages in place of data only means that the data isn't there.
+        val pageInstead = html && response.isSuccessful && wantsData
+        if (wantsCheck(response) || looksLikeCheck(response.code, body, passed)
                 || html && response.code == 403
-                || html && response.isSuccessful && wantsData) {
-            throw BrowserCheckException(siteId, url.toString())
+                || pageInstead && !passed && !isOrdinary(body)) {
+            throw BrowserCheckException(siteId, url.toString(), describe(response.code, body))
         }
+        if (pageInstead) throw HttpException(retrofit2.Response.error<Any>(404, "".toResponseBody(null)))
         if (!response.isSuccessful) {
             throw HttpException(retrofit2.Response.error<Any>(response.code, "".toResponseBody(null)))
         }
@@ -183,18 +191,34 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
         private val CHECK_SIGNS = listOf("cf-challenge", "challenge-platform", "just a moment", "checking your browser",
                 "verify you are human", "powblock", "proof of work required", "mcchallenge", "ddos-guard", "enable javascript and cookies", "making sure you&#39;re not a bot", "making sure you're not a bot")
         // Cloudflare adds this to ordinary pages too, so it says nothing about a check.
-        private const val HARMLESS_SCRIPT = "challenge-platform/scripts/jsd"
+        private val HARMLESS_SCRIPT = Regex("challenge-platform/(h/\\w+/)?scripts/")
+
+        /** A page that leads somewhere. Checks have a few links at most, to whoever made them. */
+        private fun isOrdinary(body: String) = LINK.findAll(body).take(ORDINARY_LINKS).count() == ORDINARY_LINKS
+
+        private val LINK = Regex("<a\\s", RegexOption.IGNORE_CASE)
+        private const val ORDINARY_LINKS = 8
+
+        /** For the user to pass on, for example "403, Just a moment...". */
+        private fun describe(code: Int, body: String): String {
+            val title = TITLE.find(body)?.groupValues?.get(1)?.trim().orEmpty()
+            return if (title.isEmpty()) "$code" else "$code, ${title.take(80)}"
+        }
+
+        private val TITLE = Regex("<title[^>]*>([^<]*)", RegexOption.IGNORE_CASE)
 
         /** 8chan says it outright, so there is no need to go by what is on the page. */
         private fun wantsCheck(response: Response) = response.header("X-PoWBlock-Status").equals("required", ignoreCase = true)
 
         /** Recognises the pages Cloudflare and similar services put in front of a site. */
-        internal fun looksLikeCheck(code: Int, body: String): Boolean {
+        internal fun looksLikeCheck(code: Int, body: String, passed: Boolean = false): Boolean {
             val start = body.trimStart()
             if (!start.startsWith("<") || code !in listOf(200, 401, 403, 429, 503)) return false
             val text = start.take(20_000).lowercase(Locale.ROOT).replace(HARMLESS_SCRIPT, "")
-            // A real board page can mention any of these in a post, so a 200 needs a page with no posts.
-            if (code == 200 && ("<form" in text && "post" in text)) return false
+            if ("_cf_chl_opt" in text) return true
+            // A real page can mention any of these too, in a post or because it uses the same service
+            // for something else. And once the user has seen the site, there is no check left to see.
+            if (code == 200 && (passed || "<form" in text && "post" in text || isOrdinary(body))) return false
             return CHECK_SIGNS.any { it in text }
         }
 

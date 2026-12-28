@@ -52,7 +52,7 @@ class SiteDetector(private val client: OkHttpClient) {
                 ?.takeIf { it.size == 2 && it[0].isNotEmpty() && it[1] in listOf("", "index.html") }?.first()
                 ?.takeUnless { id == FUTABA_ID }
         val names = (listOfNotNull(typedBoard, landedBoard) + home?.let { VichanEngine.boardLinks(http, it).map { board -> board.name } }.orEmpty())
-                .distinct()
+                .distinct().ifEmpty { home?.let(VichanEngine::bareLinks).orEmpty() }
         val type = KNOWN[id]?.engine ?: known?.engine ?: probe(http, names) ?: throw UnknownEngineException()
         val futabaBoard = if (id == FUTABA_ID) futabaBoard(typedUrl) else null
         val config = SiteConfig(id, type, address, listOfNotNull(typedBoard ?: futabaBoard ?: landedBoard),
@@ -129,6 +129,8 @@ class SiteDetector(private val client: OkHttpClient) {
                 "leftypol.org" to Known(EngineType.VICHAN, thumbExt = ".png"),
                 "tvch.moe" to Known(EngineType.VICHAN),
                 "smuglo.li" to Known(EngineType.VICHAN),
+                // Its new front end is its own. The old one still runs next to it.
+                "kissu.moe" to Known(EngineType.VICHAN, "https://${VichanEngine.KISSU}"),
                 "endchan.net" to Known(EngineType.LYNXCHAN),
                 "endchan.org" to Known(EngineType.LYNXCHAN),
                 "kohlchan.net" to Known(EngineType.LYNXCHAN),
@@ -171,7 +173,7 @@ class SiteDetector(private val client: OkHttpClient) {
             return when {
                 first.objects("threads").firstOrNull()?.has("no") == true -> EngineType.VICHAN
                 // A board with no threads yet still has vichan's shape.
-                first.has("threads") && first.has("page") -> EngineType.VICHAN
+                first.has("threads") && first.has("page") || first.keySet() == setOf("page") -> EngineType.VICHAN
                 first.has("threadId") -> EngineType.LYNXCHAN
                 first.has("postId") -> EngineType.JSCHAN
                 first.has("num") && first.has("comment") -> EngineType.DVACH

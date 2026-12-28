@@ -10,6 +10,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import retrofit2.HttpException
 import kotlin.math.sqrt
 
 class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http) {
@@ -101,7 +102,14 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         val mode = settings?.int("captchaMode") ?: 0
         val needed = captchaDemanded(board) || mode >= 2 || mode == 1 && threadId <= 0
         if (!needed) return Captcha.None
-        val image = http.bytes(http.url("captcha"))
+        val image = try {
+            http.bytes(http.url("captcha"))
+        } catch (e: HttpException) {
+            if (e.code() != 404) throw e
+            // The site leaves its captchas to another company, whose form is on its own page.
+            val url = formUrl(board, threadId)
+            return widget(http.page(url.toHttpUrl()), url) ?: Captcha.Page(url)
+        }
         val expires = System.currentTimeMillis() + CAPTCHA_MILLIS
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(image, 0, image.size, bounds)

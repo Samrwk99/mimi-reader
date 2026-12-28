@@ -45,7 +45,20 @@ object SiteChecks {
         return System.nanoTime() - since < PAUSE_NANOS
     }
 
+    /** How often a check was passed, to tell whether trying again makes sense. */
+    @Volatile
+    var passes = 0
+        private set
+
+    private val passedSites = ConcurrentHashMap<String, Boolean>()
+
+    /** The user has seen the site itself since the app started. */
+    fun wasPassed(siteId: String): Boolean = passedSites.containsKey(siteId)
+
+    @Synchronized
     fun passed(siteId: String) {
+        passes++
+        passedSites[siteId] = true
         waiting.remove(siteId)
     }
 }

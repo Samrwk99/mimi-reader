@@ -74,6 +74,7 @@ public class HttpClientFactory {
     private final ApiRequestLimiter apiRequestLimiter = new ApiRequestLimiter();
     private final SiteRequestLimiter siteRequestLimiter = new SiteRequestLimiter();
     private final WebIdentity webIdentity = new WebIdentity();
+    private final BrowserRoute browserRoute = new BrowserRoute();
     private final MediaRateLimitInterceptor mediaRateLimiter = new MediaRateLimitInterceptor();
 
     private String defaultUserAgent;
@@ -121,7 +122,8 @@ public class HttpClientFactory {
                 .writeTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .callTimeout(API_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .addNetworkInterceptor(apiRequestLimiter)
-                .addInterceptor(siteRequestLimiter);
+                .addInterceptor(siteRequestLimiter)
+                .addInterceptor(browserRoute);
 
         final OkHttpClient.Builder downloadBuilder = commonBuilder(jar)
                 .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -130,7 +132,8 @@ public class HttpClientFactory {
                 .callTimeout(0, TimeUnit.SECONDS)
                 // Only GETs use this client, so replacing a stale pooled connection is safe.
                 .retryOnConnectionFailure(true)
-                .addInterceptor(mediaRateLimiter);
+                .addInterceptor(mediaRateLimiter)
+                .addInterceptor(browserRoute);
 
 //        try {
 //            SSLSocketFactory sslSocketFactory = (SSLSocketFactory) SSLSocketFactory.getDefault();
@@ -153,11 +156,13 @@ public class HttpClientFactory {
         // timeouts, so neither a long video nor a stalled thumbnail holds up the rest.
         final Dispatcher imageDispatcher = new Dispatcher();
         imageDispatcher.setMaxRequestsPerHost(MAX_IMAGE_REQUESTS_PER_HOST);
-        imageClient = downloadClient.newBuilder()
+        final OkHttpClient.Builder imageBuilder = downloadClient.newBuilder()
                 .dispatcher(imageDispatcher)
                 .connectTimeout(IMAGE_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .readTimeout(IMAGE_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .build();
+                .readTimeout(IMAGE_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        // First in line, so that each try waits its turn like any other request.
+        imageBuilder.interceptors().add(0, new ThumbnailEndings());
+        imageClient = imageBuilder.build();
         galleryClient = downloadClient.newBuilder()
                 .connectTimeout(GALLERY_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(GALLERY_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)

@@ -65,6 +65,7 @@ import com.emogoth.android.phone.mimi.site.Sites;
 import com.bumptech.glide.Glide;
 import com.emogoth.android.phone.mimi.util.MimiPrefs;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
+import com.emogoth.android.phone.mimi.util.PendingReply;
 import com.emogoth.android.phone.mimi.util.MediaContract;
 import com.emogoth.android.phone.mimi.util.MediaThumbnail;
 import com.emogoth.android.phone.mimi.util.OpenThreads;
@@ -268,9 +269,8 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
         if (clickListener != null) {
             viewHolder.cardRoot.setOnClickListener(v -> {
-                // The row may have moved since it was drawn, for example after a refresh.
-                final int current = MimiUtil.findPostPositionById(threadId, postList);
-                clickListener.onPostItemClick(v, postList, current >= 0 ? current : position, boardTitle, boardName, threadId);
+                PendingReply.cancel();
+                openThread(v, threadId, holder);
             });
         }
 
@@ -401,7 +401,13 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             final PopupMenu menu = new PopupMenu(v.getContext(), v);
             final Activity activity = context instanceof Activity ? (Activity) context : null;
             menu.inflate(R.menu.catalog_item_menu);
+            menu.getMenu().findItem(R.id.reply_menu_item).setVisible(clickListener != null);
             menu.setOnMenuItemClickListener(menuItem -> {
+                if (menuItem.getItemId() == R.id.reply_menu_item) {
+                    PendingReply.ask(boardName, threadId);
+                    openThread(v, threadId, holder);
+                    return true;
+                }
                 if (menuItem.getItemId() == R.id.gallery_menu && activity instanceof GalleryMenuItemClickListener) {
                     ((GalleryMenuItemClickListener) activity).onGalleryMenuItemClick(boardName, threadId);
                     return true;
@@ -504,6 +510,13 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         }
 
 
+    }
+
+    private void openThread(View v, long threadId, RecyclerView.ViewHolder holder) {
+        // The row may have moved since it was drawn, for example after a refresh.
+        final int found = MimiUtil.findPostPositionById(threadId, postList);
+        final int position = found >= 0 ? found : holder.getBindingAdapterPosition();
+        if (position >= 0) clickListener.onPostItemClick(v, postList, position, boardTitle, boardName, threadId);
     }
 
     protected void removePost(final int pos) {

@@ -29,7 +29,12 @@ class WebCookies(private val usual: CookieJar) : CookieJar {
             return
         }
         val manager = manager() ?: return
-        cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
+        // Cloudflare's own cookies say how it judged this connection, which isn't the browser's.
+        cookies.filterNot { CLOUDFLARE.containsMatchIn(it.name) }.forEach { manager.setCookie(url.toString(), it.toString()) }
+    }
+
+    private companion object {
+        val CLOUDFLARE = Regex("^_{0,2}cf")
     }
 
     private fun manager(): CookieManager? = try {

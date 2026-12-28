@@ -713,6 +713,7 @@
     <string name="site_remove_question">Remove %1$s, with its history, bookmarks and filters?</string>
     <string name="site_check_needed">This site wants to check your browser first. Tap this message, or Retry, to open the check.</string>
     <string name="site_check_again">This site wants to check your browser first. Tap Check again if this doesn’t carry on by itself.</string>
+    <string name="site_check_not_passed">The site still turns the app away (%1$s). If its page showed a check, tap Check to open it again and wait until the site itself shows up.</string>
     <string name="site_check_question">%1$s wants to check your browser before it shows anything. Open its page now? The app loads again by itself afterwards.</string>
     <string name="not_now">Not now</string>
     <string name="site_check_open">Open the check</string>
@@ -724,7 +725,9 @@
     <string name="site_post_failed">Not posted yet</string>
     <string name="site_post_unsure">The post may not have gone through</string>
     <string name="site_open_page">Open the site’s page</string>
-    <string name="site_page_needed">The app can’t show what this site asks for before posting. You can send this from the site’s own page. Your text is copied when you open it.</string>
+    <string name="site_page_needed">This site has a check of its own that only its page can show. Your post is filled in there.</string>
+    <string name="site_form_instructions">Your post is filled in below. Pass the site’s check, then tap the site’s own post button. The app carries on by itself.</string>
+    <string name="site_page_closed">The site didn’t confirm a post. Your text is still here. If you did post it, tap X to clear the form.</string>
     <string name="site_preparing_post">Checking what the site needs…</string>
     <string name="site_not_in_app">This image board isn’t in the app any more.</string>
     <string name="site_removed">%1$s was removed</string>

@@ -43,18 +43,31 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                 }
             }
         }
+        // Its pages build their menu with a script.
+        if (config.id == KISSU) return KISSU_BOARDS.map { (name, title) -> board(name, title, false) }
         // Small sites only list their boards in the bar at the top of each page.
-        val home = try {
-            boardLinks(http, http.page("${http.address}/".toHttpUrl()))
-        } catch (e: BrowserCheckException) {
-            throw e
-        } catch (e: IOException) {
-            emptyList()
-        } catch (e: HttpException) {
-            emptyList()
-        }
+        val home = readable { boardLinks(http, http.page("${http.address}/".toHttpUrl())) }
         val first = config.boards.firstOrNull()
-        return if (home.isEmpty() && first != null) boardLinks(http.page(http.url(first, "index.html"))) else home
+        if (home.isEmpty() && first != null) return boardLinks(http.page(http.url(first, "index.html")))
+        return home.ifEmpty(::boardsFromBareLinks)
+    }
+
+    /** Some front pages only link to a few boards, as "new" instead of "/new/". Those have the full list. */
+    private fun boardsFromBareLinks(): List<ChanBoard> {
+        val names = readable { bareLinks(http.page("${http.address}/".toHttpUrl())) }
+        return names.asSequence().map { name -> readable { boardLinks(http.page(http.url(name, "index.html"))) } }
+                .firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+
+    /** Empty when the page is missing or can't be reached. A browser check still counts as an error. */
+    private fun <T> readable(read: () -> List<T>): List<T> = try {
+        read()
+    } catch (e: BrowserCheckException) {
+        throw e
+    } catch (e: IOException) {
+        emptyList()
+    } catch (e: HttpException) {
+        emptyList()
     }
 
     override fun catalog(board: String): List<ChanPost> {
@@ -158,21 +171,30 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
             val url = host.ifEmpty { http.address }.toHttpUrl().newBuilder()
             when {
                 store -> url.addPathSegment("file_store").apply { if (thumb) addPathSegment("thumb") }
+                // Files kept by date come as "/177/63/1", below a folder for each size.
+                name.startsWith("/") -> url.addPathSegment(if (thumb) "thumb" else "src")
                 // Files brought in from elsewhere keep a whole path as their name.
                 name.contains('/') -> Unit
                 else -> url.addPathSegment(board).addPathSegment(if (thumb) "thumb" else "src")
             }
-            return url.addPathSegments(name + ending).build().toString()
+            val path = if (thumb && !store && !name.startsWith("/")) name.replace(OWN_FOLDER, "/thumb/") else name.trimStart('/')
+            return url.addPathSegments(path + ending).build().toString()
         }
-        val video = ext.lowercase() in VIDEO
-        val image = ext.lowercase() in IMAGE
+        val kind = ext.lowercase()
+        val video = kind in VIDEO
+        val image = kind in IMAGE
+        val odd = config.oddThumbExts[kind]
         val filePath = json.text("file_path")?.takeIf { it.startsWith("/") }
         val thumbPath = json.text("thumb_path")?.takeIf { it.startsWith("/") }
         val thumb = when {
             thumbPath != null -> http.resolve(thumbPath)
             json.int("tn_w") <= 0 && json.int("tn_h") <= 0 && !video && !image -> ""
+            odd != null -> address(config.thumbHost, true, odd)
             video -> address(config.thumbHost, true, ".jpg")
-            else -> address(config.thumbHost, true, config.thumbExt.ifEmpty { ext })
+            image || kind == ".pdf" && config.usualThumbExt.isNotEmpty() ->
+                address(config.thumbHost, true, config.usualThumbExt.ifEmpty { ext })
+            // Music and the like only get the site's own icon.
+            else -> ""
         }
         return SiteFile(filePath?.let(http::resolve) ?: address(config.fileHost, false, ext), thumb,
                 plain(json.text("filename")).removeSuffix(ext), ext, json.int("fsize"), json.int("w"), json.int("h"),
@@ -231,16 +253,10 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
             val question = input.closest("tr")?.selectFirst("th")?.text()
             return Captcha.Text("simple_spam", null, question, Long.MAX_VALUE)
         }
+        // One site only wants its captcha from visitors on its hidden address, and says so next to it.
         val known = element.selectFirst("input[name~=(?i)captcha]")
+                ?.takeUnless { it.closest("tr")?.text()?.contains("tor only", ignoreCase = true) == true }
         return if (known != null || captchaDemanded(board)) Captcha.Page(formUrl(board, threadId)) else Captcha.None
-    }
-
-    private fun widget(form: Element, url: String): Captcha? {
-        for ((selector, provider) in WIDGETS) {
-            val key = form.selectFirst(selector)?.attr("data-sitekey")
-            if (!key.isNullOrEmpty()) return Captcha.Widget(provider, key, url)
-        }
-        return null
     }
 
     /**
@@ -383,15 +399,22 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     companion object {
         const val EIGHT_KUN = "8kun.top"
         const val EIGHT_KUN_FILES = "https://nerv.8kun.top"
+        const val KISSU = "original.kissu.moe"
+        private val KISSU_BOARDS = mapOf("qa" to "Questions & Answers", "jp" to "2D/Random", "maho" to "Computer Tech",
+                "poll" to "Polling & Honesty", "b" to "Site Meta", "f" to "Files/Flash", "ec" to "Ecchi")
         private const val EIGHT_KUN_POSTING = "https://sys.8kun.top"
         private val EIGHT_KUN_CHECK = Regex("^\\s*\\{\"(?:captcha|k_n_m_n|hcaptcha|popcaptcha)\"\\s*:\\s*true")
 
         // Pages that look like boards but show threads from all of them, which can't be opened there.
-        private val COLLECTIONS = mapOf("leftypol.org" to setOf("sfw", "alt"),
+        private val COLLECTIONS = mapOf("leftypol.org" to setOf("sfw", "alt"), "leftychan.net" to setOf("sfw", "alt"),
+                "syn-ch.org" to setOf("0"), "witchan.org" to setOf("pan", "lot"),
+                "azu.nfshost.com" to setOf("archive"),
                 "sushigirl.cafe" to setOf("kaitensushi", "chat"))
 
         private val VIDEO = setOf(".webm", ".mp4", ".mov", ".ogv", ".m4v")
         private val IMAGE = setOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".jfif")
+        private val COMMON = setOf(".jpg", ".jpeg", ".png")
+        private val OWN_FOLDER = Regex("/src/(?=[^/]+$)")
         private val YOUTUBE_ID = Regex("(?:youtube(?:-nocookie)?\\.com/(?:embed/|watch\\?v=|v/)|youtu\\.be/|ytimg\\.com/vi/|youtube\\.com/vi/)([A-Za-z0-9_-]{11})")
         private const val MAX_FILES = 20
         private val FILE_SELECTOR = Regex("init_file_selector\\(\\s*(\\d+)")
@@ -405,9 +428,9 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         private val THREAD_LINK = Regex("^(?:https?://[^/]+)?/[^/]+/(res|threads?)/\\d+[^/]*\\.html")
         private val LINK_IN_MESSAGE = Regex("href=[\"']([^\"']+)[\"']")
         private val BOARD_LINK = Regex("^/([^/?#]+)/(?:index\\.html|catalog\\.html)?$")
-        private val WIDGETS = listOf(".h-captcha[data-sitekey]" to Captcha.Provider.HCAPTCHA,
-                ".cf-turnstile[data-sitekey]" to Captcha.Provider.TURNSTILE,
-                ".g-recaptcha[data-sitekey]" to Captcha.Provider.RECAPTCHA)
+        private val BARE_BOARD = Regex("^/([A-Za-z0-9]{1,16})$")
+        private val BARE_LINK = Regex("^/?([A-Za-z0-9]{1,16})$")
+        private const val MAX_BARE_LINKS = 4
         private val NOT_BOARDS = setOf("mod.php", "static", "stylesheets", "inc", "user", "users", "banners", "js",
                 "faq", "rules", "overboard", "ukko", "search", "all", "about", "news", "recent", "account", "login", "register", "wiki")
 
@@ -432,18 +455,33 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         internal fun boardLinks(page: Document): List<ChanBoard> {
             val bars = page.select(".boardlist a[href], .boardlist-container a[href], nav a[href], #boardlist a[href]")
             // A menu can also hold nothing but help pages and the like.
-            return boardsIn(bars, page).ifEmpty { boardsIn(page.select("a[href]"), page) }
+            return boardsIn(bars, page)
+                    .ifEmpty { boardsIn(page.select(".boardlist a[href]"), page, BARE_BOARD) }
+                    .ifEmpty { boardsIn(page.select("a[href]"), page) }
         }
 
-        private fun boardsIn(links: List<Element>, page: Document): List<ChanBoard> {
+        /** A link's own words, without the board's name in front or a count of posts behind them. */
+        private fun linkText(link: Element, name: String): String {
+            val words = link.clone().apply { select(".badge").remove() }.text().trim('/', ' ')
+            return words.removePrefix("$name/").trimStart(' ', '-', '\u2013', '\u2014').ifEmpty { words }
+                    // Only a mention of the board somewhere on the page.
+                    .takeUnless { it.startsWith(">>") || it.startsWith("Return ") }.orEmpty()
+        }
+
+        /** What may be boards on a front page that links to them without a slash at the end. */
+        internal fun bareLinks(home: Document): List<String> = home.select("a[href]")
+                .mapNotNull { BARE_LINK.find(it.attr("href"))?.groupValues?.get(1) }
+                .filter { it.lowercase() !in NOT_BOARDS }.distinct().take(MAX_BARE_LINKS)
+
+        private fun boardsIn(links: List<Element>, page: Document, pattern: Regex = BOARD_LINK): List<ChanBoard> {
             val site = page.location().toHttpUrlOrNull() ?: return emptyList()
             val boards = LinkedHashMap<String, ChanBoard>()
             for (link in links) {
                 val target = link.absUrl("href").toHttpUrlOrNull() ?: continue
                 if (target.host.removePrefix("www.") != site.host.removePrefix("www.")) continue
-                val name = BOARD_LINK.find(target.encodedPath)?.groupValues?.get(1)?.let { URLDecoder.decode(it, "UTF-8") } ?: continue
+                val name = pattern.find(target.encodedPath)?.groupValues?.get(1)?.let { URLDecoder.decode(it, "UTF-8") } ?: continue
                 if (name.lowercase() in NOT_BOARDS || name.contains('@') || name.length > 32) continue
-                val title = link.attr("title").ifBlank { link.text().trim('/', ' ').removePrefix("$name/ - ") }
+                val title = link.attr("title").ifBlank { linkText(link, name) }
                 if (name !in boards) {
                     boards[name] = ChanBoard().also {
                         it.name = name
@@ -471,25 +509,41 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                 if ("/src/" !in file && "/file_store/" !in file) continue
                 val thumbUrl = thumb.toHttpUrlOrNull() ?: continue
                 val fileUrl = file.toHttpUrlOrNull() ?: continue
-                val name = fileUrl.pathSegments.last()
+                // Videos may open in the site's player, which gets the file's address.
+                val name = (fileUrl.queryParameter("v") ?: fileUrl.pathSegments.last()).substringAfterLast('/')
                 if (thumbUrl.pathSegments.last().substringBeforeLast('.') != name.substringBeforeLast('.')) continue
                 thumbHost = origin(thumbUrl)
                 fileHost = origin(fileUrl)
                 val ext = "." + name.substringAfterLast('.')
-                if (ext.lowercase() in IMAGE) endings += ext to "." + thumbUrl.pathSegments.last().substringAfterLast('.')
+                endings += ext to "." + thumbUrl.pathSegments.last().substringAfterLast('.')
             }
             if (fileHost == null || thumbHost == null) return config
             // The page links to full files on the site itself, but only the thumbnail host has them.
             if (config.id == EIGHT_KUN) fileHost = thumbHost
+            // The usual kinds of pictures decide. Others often have an ending of their own.
+            val pictures = endings.filter { it.first.lowercase() in COMMON }.ifEmpty { endings.filter { it.first.lowercase() in IMAGE } }
             // One odd thumbnail doesn't make a rule: at least half must have the other ending.
-            val changed = endings.filter { (own, shown) -> !own.equals(shown, ignoreCase = true) }
+            val changed = pictures.filter { (own, shown) -> !own.equals(shown, ignoreCase = true) }
                     .groupingBy { it.second }.eachCount().maxByOrNull { it.value }?.key
-                    ?.takeIf { other -> endings.filter { !it.first.equals(other, ignoreCase = true) }.let { it.count { pair -> pair.second == other } * 2 >= it.size } }
+                    ?.takeIf { other -> pictures.filter { !it.first.equals(other, ignoreCase = true) }.let { it.count { pair -> pair.second == other } * 2 >= it.size } }
+            // Moving pictures often stay what they are, so they say nothing about the others.
+            val keepOwn = pictures.any { (own, shown) -> own.equals(shown, ignoreCase = true) &&
+                    !own.equals(".gif", ignoreCase = true) && !own.equals(config.usualThumbExt, ignoreCase = true) }
+            val usual = changed ?: if (keepOwn) "" else config.usualThumbExt
+            val odd = LinkedHashMap(config.oddThumbExts)
+            for ((own, pairs) in endings.groupBy { it.first.lowercase() }) {
+                val counts = pairs.groupingBy { it.second.lowercase() }.eachCount()
+                val expected = counts[if (own in VIDEO) ".jpg" else usual.ifEmpty { own }.lowercase()] ?: 0
+                val (shown, times) = counts.maxByOrNull { it.value }?.toPair() ?: continue
+                when {
+                    expected >= times -> odd.remove(own)
+                    times > 1 || own !in COMMON -> odd[own] = shown
+                }
+            }
             return config.copy(
                     fileHost = if (fileHost == config.address) "" else fileHost,
                     thumbHost = if (thumbHost == config.address) "" else thumbHost,
-                    // With no pictures to compare, keep what was known.
-                    thumbExt = if (endings.isEmpty()) config.thumbExt else changed.orEmpty())
+                    thumbExt = (listOf(usual) + odd.map { "${it.key}=${it.value}" }).joinToString(";"))
         }
     }
 }
