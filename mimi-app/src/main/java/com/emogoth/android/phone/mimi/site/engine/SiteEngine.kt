@@ -45,11 +45,15 @@ sealed class Captcha {
 class CaptchaAnswer(val id: String, val values: List<String>)
 
 /** The site said no. [page] is where the user can sort it out, when the site has such a page. */
-class PostRefusedException(message: String, val page: String? = null) : IOException(message)
+open class PostRefusedException(message: String, val page: String? = null) : IOException(message)
 
-/** The site answered, but not in a way that shows whether the post went through. */
-class PostUnconfirmedException : IOException(
-        "The site did not confirm the post. Check the thread before trying again; your text is still here.")
+/** Nothing was posted, because the site wants a captcha first, or another one. */
+class CaptchaWantedException(message: String) : PostRefusedException(message)
+
+/** The site answered, but not in a way that shows whether the post went through. [said] is what it did say. */
+class PostUnconfirmedException(said: String = "") : IOException(
+        "The site did not confirm the post. Check the thread before trying again; your text is still here." +
+                if (said.isEmpty()) "" else "\nThe site said: $said")
 
 /**
  * Reads and posts to every site that runs on one engine. Boards are the site's own names, without
@@ -110,7 +114,23 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
         if (text.contains("captcha", ignoreCase = true) || text.contains("verification", ignoreCase = true)) {
             synchronized(demanded) { demanded.add(board) }
         }
-        return PostRefusedException(text.take(MAX_MESSAGE), page)
+        return if (page == null && text.contains("captcha", ignoreCase = true)) {
+            CaptchaWantedException(text.take(MAX_MESSAGE))
+        } else {
+            PostRefusedException(text.take(MAX_MESSAGE), page)
+        }
+    }
+
+    /** For an answer to a post that is a web page, where the site normally sends data. */
+    protected fun unclear(board: String, reply: Reply): IOException {
+        // Some sites want their terms accepted first, and send everything to that page until then.
+        if (TERMS.containsMatchIn(reply.url.encodedPath)) {
+            return PostRefusedException("The site wants you to accept its terms before you can post.", reply.url.toString())
+        }
+        val page = Jsoup.parse(reply.text)
+        val said = page.title().ifBlank { page.text() }.trim().take(MAX_QUOTE)
+        if (reply.code == 200) return PostUnconfirmedException(said)
+        return refused(board, "The site answered with error ${reply.code}" + if (said.isEmpty()) "" else ": $said")
     }
 
     protected fun plain(html: String?): String = if (html.isNullOrBlank()) "" else Jsoup.parse(html).text().trim()
@@ -131,5 +151,7 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
 
     private companion object {
         const val MAX_MESSAGE = 1000
+        const val MAX_QUOTE = 150
+        val TERMS = Regex("disclaimer|terms|/tos", RegexOption.IGNORE_CASE)
     }
 }

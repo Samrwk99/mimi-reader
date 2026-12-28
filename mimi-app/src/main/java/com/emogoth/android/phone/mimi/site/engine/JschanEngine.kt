@@ -125,7 +125,7 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     override fun post(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("message", draft.comment)
-                .addFormDataPart("postpassword", draft.password)
+                .addFormDataPart("postpassword", draft.password.take(MAX_PASSWORD))
         if (draft.threadId > 0) body.addFormDataPart("thread", draft.threadId.toString())
         if (draft.name.isNotEmpty()) body.addFormDataPart("name", draft.name)
         if (draft.email.isNotEmpty()) body.addFormDataPart("email", draft.email)
@@ -164,5 +164,7 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         // Longer than a heading such as "Captcha".
         const val MIN_QUESTION = 12
         const val CAPTCHA_MILLIS = 5 * 60 * 1000L
+        // The lowest limit a site can set.
+        const val MAX_PASSWORD = 20
     }
 }

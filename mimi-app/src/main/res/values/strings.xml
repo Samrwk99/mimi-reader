@@ -717,6 +717,10 @@
     <string name="site_check_instructions">Pass the site’s check below. The app carries on by itself afterwards. If the page looks normal but nothing happens, tap Done.</string>
     <string name="site_page_instructions">This is the site’s own page. Tap Done when you’re finished.</string>
     <string name="site_window_unavailable">This phone’s browser component isn’t available right now.</string>
+    <string name="site_sending_post">Sending… If the site gives the phone a sum to work out first, this can take up to a minute.</string>
+    <string name="site_send_again">Ready. Tap send again.</string>
+    <string name="site_post_failed">Not posted yet</string>
+    <string name="site_post_unsure">The post may not have gone through</string>
     <string name="site_open_page">Open the site’s page</string>
     <string name="site_page_needed">The app can’t show what this site asks for before posting. You can send this from the site’s own page. Your text is copied when you open it.</string>
     <string name="site_preparing_post">Checking what the site needs…</string>

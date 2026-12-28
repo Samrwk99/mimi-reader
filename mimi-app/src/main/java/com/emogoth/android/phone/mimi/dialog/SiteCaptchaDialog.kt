@@ -54,7 +54,8 @@ class SiteCaptchaDialog : DialogFragment() {
             orientation = LinearLayout.VERTICAL
             setPadding(padding, padding / 2, padding, 0)
         }
-        requireArguments().getString(QUESTION)?.let { content.addView(TextView(requireContext()).apply { text = it }) }
+        listOf(NOTE, QUESTION).mapNotNull { requireArguments().getString(it) }
+                .forEach { content.addView(TextView(requireContext()).apply { text = it }) }
 
         when (requireArguments().getString(KIND)) {
             KIND_GRID -> addGrid(content)
@@ -257,15 +258,16 @@ class SiteCaptchaDialog : DialogFragment() {
         private const val ID = "id"
         private const val IMAGE = "image"
         private const val QUESTION = "question"
+        private const val NOTE = "note"
         private const val SIZE = "size"
         private const val EXPIRES = "expires"
         private const val PROVIDER = "provider"
         private const val SITE_KEY = "site_key"
         private const val PAGE = "page"
 
-        /** Null for the kinds that have no dialog. */
+        /** Null for the kinds that have no dialog. [note] says why it is asked again. */
         @JvmStatic
-        fun create(captcha: Captcha): SiteCaptchaDialog? {
+        fun create(captcha: Captcha, note: String?): SiteCaptchaDialog? {
             val arguments = when (captcha) {
                 is Captcha.Text -> bundleOf(KIND to KIND_TEXT, ID to captcha.id, IMAGE to captcha.image,
                         QUESTION to captcha.question, EXPIRES to captcha.expiresAt)
@@ -275,7 +277,7 @@ class SiteCaptchaDialog : DialogFragment() {
                         SITE_KEY to captcha.siteKey, PAGE to captcha.pageUrl, EXPIRES to Long.MAX_VALUE)
                 is Captcha.Page, Captcha.None -> return null
             }
-            return SiteCaptchaDialog().also { it.arguments = arguments }
+            return SiteCaptchaDialog().also { it.arguments = arguments.apply { putString(NOTE, note) } }
         }
 
         internal fun widgetPage(provider: Captcha.Provider, siteKey: String): String {

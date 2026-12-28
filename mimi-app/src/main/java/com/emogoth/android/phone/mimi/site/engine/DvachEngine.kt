@@ -111,8 +111,7 @@ class DvachEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http)
         draft.files.forEach { body.addFormDataPart("file[]", it.name, it.asRequestBody(mimeType(it.name).toMediaTypeOrNull())) }
         val reply = http.send(http.url("user", "posting").newBuilder().addQueryParameter("nc", "1").build(), body.build(),
                 formUrl(draft.board, draft.threadId))
-        val json = reply.json.asObjectOrNull() ?: throw if (reply.code == 200) PostUnconfirmedException()
-                else refused(draft.board, "The site answered with error ${reply.code}")
+        val json = reply.json.asObjectOrNull() ?: throw unclear(draft.board, reply)
         json.obj("error")?.let { throw refused(draft.board, it.text("message") ?: "The site refused the post (${it.text("code")})") }
         val number = json.long("num").takeIf { it > 0 } ?: json.long("thread")
         if (json.int("result") != 1 || number <= 0) throw PostUnconfirmedException()

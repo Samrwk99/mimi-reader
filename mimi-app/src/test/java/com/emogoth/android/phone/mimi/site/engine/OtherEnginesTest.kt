@@ -70,17 +70,17 @@ class OtherEnginesTest {
         assertEquals("5", field(body, "threadId"))
 
         site.json("/replyThread.js", """{"status":"bypassable","data":null}""")
-        val bypass = assertThrows(PostRefusedException::class.java) { engine.post(draft("b", 5), null) }
-        assertEquals("${site.address}/blockBypass.js", bypass.page)
+        assertThrows(CaptchaWantedException::class.java) { engine.post(draft("b", 5), null) }
 
         // A board can ask for a captcha without announcing it. The next try shows one.
         site.json("/q/res/5.json", """{"threadId":5,"posts":[]}""")
-        assertEquals(Captcha.None, engine.captcha("q", 5))
+        val other = lynx
+        assertEquals(Captcha.None, other.captcha("q", 5))
         site.json("/replyThread.js", """{"status":"error","data":"Incorrect captcha."}""")
-        assertThrows(PostRefusedException::class.java) { engine.post(draft("q", 5), null) }
-        assertTrue(engine.captcha("q", 5) is Captcha.Text)
+        assertThrows(PostRefusedException::class.java) { other.post(draft("q", 5), null) }
+        assertTrue(other.captcha("q", 5) is Captcha.Text)
         site.html("/replyThread.js", "<p>?</p>")
-        assertThrows(PostUnconfirmedException::class.java) { engine.post(draft("q", 5), null) }
+        assertThrows(PostUnconfirmedException::class.java) { other.post(draft("q", 5), null) }
     }
 
     // ---- jschan

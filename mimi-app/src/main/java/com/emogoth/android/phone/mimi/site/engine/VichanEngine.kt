@@ -215,7 +215,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
 
     private class PostForm(val board: String, val threadId: Long, val url: String, val action: String,
                            val fields: Map<String, String>, val fileFields: List<String>, val textField: String?,
-                           val hasSpoiler: Boolean)
+                           val hasSpoiler: Boolean, val maxPassword: Int)
 
     override fun captcha(board: String, threadId: Long): Captcha {
         val url = if (threadId > 0) threadUrl(board, threadId) else http.url(board, "index.html").toString()
@@ -225,6 +225,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         form = readForm(board, threadId, url, element)
 
         widget(element, url)?.let { return it }
+        if (element.selectFirst("[name=$SCRIPTED_ANSWER]") != null) return scriptedCaptcha(board, threadId, url, page, element)
         CAPTCHA_SCRIPT.find(element.html())?.destructured?.let { (provider, letters) -> return picture(provider, letters) }
         element.selectFirst("input[name=simple_spam]")?.let { input ->
             val question = input.closest("tr")?.selectFirst("th")?.text()
@@ -240,6 +241,19 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
             if (!key.isNullOrEmpty()) return Captcha.Widget(provider, key, url)
         }
         return null
+    }
+
+    /**
+     * Some sites keep their captcha hidden until they want it, which they say with a cookie. The key
+     * for it is in the site's main script.
+     */
+    private fun scriptedCaptcha(board: String, threadId: Long, url: String, page: Element, form: Element): Captcha {
+        val hidden = form.selectFirst("#captcha")?.attr("style")?.contains("none") == true
+        if (hidden && http.cookie("captcha-required") != "1" && !captchaDemanded(board)) return Captcha.None
+        val script = page.select("script[src*=main.js]").firstOrNull()?.absUrl("src").orEmpty()
+        val key = if (script.isEmpty()) null else
+            HCAPTCHA_KEY.find(http.bytes(script.toHttpUrl()).toString(Charsets.UTF_8))?.groupValues?.get(1)
+        return if (key == null) Captcha.Page(formUrl(board, threadId)) else Captcha.Widget(Captcha.Provider.HCAPTCHA, key, url)
     }
 
     private fun picture(provider: String, letters: String): Captcha {
@@ -278,7 +292,8 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         return PostForm(board, threadId, url, action, fields,
                 fileFields(files.filterNot { it.contains("url") }, element.html()),
                 element.selectFirst("textarea[name=body]")?.attr("name"),
-                element.selectFirst("input[name=spoiler]") != null)
+                element.selectFirst("input[name=spoiler]") != null,
+                element.selectFirst("input[name=password]")?.attr("maxlength")?.toIntOrNull()?.takeIf { it > 0 } ?: MAX_PASSWORD)
     }
 
     /** What the site calls each file. Its own scripts name them "file", "file2", "file3" and so on. */
@@ -308,7 +323,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         fields["email"] = draft.email
         fields["subject"] = draft.subject
         fields[form.textField ?: "body"] = draft.comment
-        fields["password"] = draft.password
+        fields["password"] = draft.password.take(form.maxPassword)
         fields["json_response"] = "1"
         if (draft.spoiler && form.hasSpoiler) fields["spoiler"] = "on"
         if (answer != null) addAnswer(fields, answer)
@@ -327,7 +342,13 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         val value = answer.values.firstOrNull().orEmpty()
         val provider = Captcha.Provider.values().firstOrNull { it.name == answer.id }
         when {
-            provider != null -> fields[provider.field] = value
+            provider != null -> {
+                fields[provider.field] = value
+                if (SCRIPTED_ANSWER in fields) {
+                    fields[SCRIPTED_ANSWER] = value
+                    fields["captcha-form-id"] = List(8) { ('a'..'z').random() }.joinToString("")
+                }
+            }
             answer.id == "simple_spam" -> fields["simple_spam"] = value
             else -> {
                 fields["captcha_cookie"] = answer.id
@@ -345,7 +366,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         }
         if (json == null) {
             val message = org.jsoup.Jsoup.parse(reply.text).select("h1 ~ h2, h2").firstOrNull()?.text()
-            throw if (reply.code != 200 || !message.isNullOrBlank()) refused(draft.board, message) else PostUnconfirmedException()
+            throw if (message.isNullOrBlank()) unclear(draft.board, reply) else refused(draft.board, message)
         }
         json.text("error")?.let {
             val page = LINK_IN_MESSAGE.find(it)?.groupValues?.get(1)?.let(http::resolve)
@@ -375,6 +396,10 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         private const val MAX_FILES = 20
         private val FILE_SELECTOR = Regex("init_file_selector\\(\\s*(\\d+)")
         private val CAPTCHA_SCRIPT = Regex("load_captcha\\(\\s*[\"']([^\"']+)[\"']\\s*,\\s*[\"']([^\"']*)[\"']")
+        private const val SCRIPTED_ANSWER = "captcha-response"
+        // What every known form of this software allows.
+        private const val MAX_PASSWORD = 18
+        private val HCAPTCHA_KEY = Regex("hcaptcha\\.render\\([^)]{0,200}?sitekey:\\s*[\"']([0-9a-fA-F-]+)[\"']")
         private val INLINE_IMAGE = Regex("data:image/[a-z+]+;base64,([A-Za-z0-9+/=\\s]+)")
         private val THREAD_AND_POST = Regex("/(?:res|thread)/(\\d+)[^#]*(?:#q?(\\d+))?")
         private val THREAD_LINK = Regex("^(?:https?://[^/]+)?/[^/]+/(res|threads?)/\\d+[^/]*\\.html")

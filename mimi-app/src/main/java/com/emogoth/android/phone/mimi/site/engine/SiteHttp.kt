@@ -31,8 +31,8 @@ class BrowserCheckException(val siteId: String, val url: String) : IOException("
     internal var counts = true
 }
 
-/** What a site said to a post. [json] is null when it answered with a web page. */
-class Reply(val code: Int, val text: String, val json: JsonElement?)
+/** What a site said to a post. [json] is null when it answered with a web page. [url] is where that page is. */
+class Reply(val code: Int, val text: String, val json: JsonElement?, val url: HttpUrl)
 
 /** Requests to one site. Every call blocks, so none may run on the main thread. */
 class SiteHttp(private val client: OkHttpClient, private val siteId: String, val address: String) {
@@ -82,24 +82,37 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
 
     /** Sends one post. Never repeated here, because the first try may have gone through. */
     fun send(url: HttpUrl, body: RequestBody, referer: String, headers: Map<String, String> = emptyMap(),
-             charset: Charset = Charsets.UTF_8): Reply {
+             charset: Charset = Charsets.UTF_8, moved: Boolean = false): Reply {
         val request = Request.Builder().url(url).post(body)
                 .header("Referer", referer)
                 .header("Origin", address)
         headers.forEach { (name, value) -> request.header(name, value) }
-        sender.newCall(request.build()).execute().use { response ->
+        val elsewhere = sender.newCall(request.build()).execute().use { response ->
+            val end = response.request.url
             val text = response.body?.bytes()?.toString(charset).orEmpty()
-            if (looksLikeCheck(response.code, text)) throw BrowserCheckException(siteId, referer)
-            return Reply(response.code, text, parseOrNull(text))
+            if (wantsCheck(response) || looksLikeCheck(response.code, text)) throw BrowserCheckException(siteId, referer)
+            // A site that has moved to another address only said so, and hasn't read the post yet.
+            if (moved || response.request.method == "POST" || end.host == url.host || end.encodedPath != url.encodedPath) {
+                return Reply(response.code, text, parseOrNull(text), end)
+            }
+            end
         }
+        return send(elsewhere, body, referer, headers, charset, moved = true)
     }
 
     fun cookie(name: String): String? =
             client.cookieJar.loadForRequest(address.toHttpUrl()).firstOrNull { it.name == name }?.value?.ifEmpty { null }
 
     fun setCookie(name: String, value: String, url: HttpUrl) {
+        // For this address only, the way the site itself sets them. Otherwise there would be two of it.
         client.cookieJar.saveFromResponse(url,
-                listOf(Cookie.Builder().name(name).value(value).domain(url.host).path("/").build()))
+                listOf(Cookie.Builder().name(name).value(value).hostOnlyDomain(url.host).path("/").build()))
+    }
+
+    fun removeCookie(name: String) {
+        val url = address.toHttpUrl()
+        client.cookieJar.saveFromResponse(url,
+                listOf(Cookie.Builder().name(name).value("").hostOnlyDomain(url.host).path("/").expiresAt(1).build()))
     }
 
     // Asks the site whether a saved copy is still right, instead of trusting it for a while. Reply
@@ -109,7 +122,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
 
     private fun requireAnswer(response: Response, body: String, url: HttpUrl, wantsData: Boolean) {
         val html = body.trimStart().startsWith("<")
-        if (looksLikeCheck(response.code, body)
+        if (wantsCheck(response) || looksLikeCheck(response.code, body)
                 || html && response.code == 403
                 || html && response.isSuccessful && wantsData) {
             throw BrowserCheckException(siteId, url.toString())
@@ -125,6 +138,9 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
                 "verify you are human", "powblock", "mcchallenge", "ddos-guard", "enable javascript and cookies", "making sure you&#39;re not a bot", "making sure you're not a bot")
         // Cloudflare adds this to ordinary pages too, so it says nothing about a check.
         private const val HARMLESS_SCRIPT = "challenge-platform/scripts/jsd"
+
+        /** 8chan says it outright, so there is no need to go by what is on the page. */
+        private fun wantsCheck(response: Response) = response.header("X-PoWBlock-Status").equals("required", ignoreCase = true)
 
         /** Recognises the pages Cloudflare and similar services put in front of a site. */
         internal fun looksLikeCheck(code: Int, body: String): Boolean {

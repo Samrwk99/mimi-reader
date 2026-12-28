@@ -16,6 +16,7 @@
 
 package com.emogoth.android.phone.mimi.fragment;
 
+import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -36,6 +37,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ViewSwitcher;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.widget.AppCompatAutoCompleteTextView;
@@ -72,6 +75,7 @@ import com.emogoth.android.phone.mimi.site.Site;
 import com.emogoth.android.phone.mimi.site.SiteChecks;
 import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.site.engine.BrowserCheckException;
+import com.emogoth.android.phone.mimi.site.engine.CaptchaWantedException;
 import com.emogoth.android.phone.mimi.site.engine.Captcha;
 import com.emogoth.android.phone.mimi.site.engine.CaptchaAnswer;
 import com.emogoth.android.phone.mimi.site.engine.Draft;
@@ -86,6 +90,7 @@ import com.emogoth.android.phone.mimi.util.ResourceUtils;
 import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.emogoth.android.phone.mimi.view.IconTextView;
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.mimireader.chanlib.ChanConnector;
 import com.mimireader.chanlib.models.ChanPost;
 
@@ -140,6 +145,13 @@ public class PostFragment extends BottomSheetDialogFragment {
     private PostSubmissionViewModel submission;
     private TextView postError;
     private Button openSitePage;
+    // After a check on the site's page, sending is still up to the user.
+    private final ActivityResultLauncher<Intent> siteCheck = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() != Activity.RESULT_OK || openSitePage == null) return;
+                openSitePage.setVisibility(View.GONE);
+                showPostError(getString(R.string.site_send_again));
+            });
     private Disposable siteQuestion;
     private ImageView attachedImage;
     private PostListener postListener;
@@ -185,7 +197,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         getChildFragmentManager().setFragmentResultListener(SiteCaptchaDialog.RESULT, this, (key, result) -> {
             getChildFragmentManager().clearFragmentResult(SiteCaptchaDialog.RESULT);
             if (result.getBoolean(SiteCaptchaDialog.RESULT_AGAIN)) {
-                askSite();
+                askSite(null);
             } else {
                 final List<String> values = result.getStringArrayList(SiteCaptchaDialog.RESULT_VALUES);
                 final String id = result.getString(SiteCaptchaDialog.RESULT_ID);
@@ -383,8 +395,17 @@ public class PostFragment extends BottomSheetDialogFragment {
             } else if (state.error != null) {
                 submission.consume();
                 captchaAnswer = null;
+                if (state.error instanceof CaptchaWantedException) {
+                    // Nothing was sent. Asked after this, because the form is still being updated here.
+                    final String wanted = state.error.getLocalizedMessage();
+                    showPostError(wanted);
+                    if (postListener != null) postListener.onError(state.error);
+                    view.post(() -> askSite(wanted));
+                    return;
+                }
                 showPostError(getString(R.string.post_attempt_failed, state.error.getLocalizedMessage()));
                 offerSitePage(state.error);
+                explainFailure(state.error);
                 if (postListener != null) postListener.onError(state.error);
             }
         });
@@ -920,7 +941,7 @@ public class PostFragment extends BottomSheetDialogFragment {
             showPostError(getString(R.string.post_empty)); return;
         }
         if (addedSite() != null) {
-            askSite();
+            askSite(null);
             return;
         }
         if (captchaRequired) {
@@ -943,8 +964,11 @@ public class PostFragment extends BottomSheetDialogFragment {
         return site instanceof AddedSite ? (AddedSite) site : null;
     }
 
-    /** Finds out what the site wants before a post, shows it, and then sends. */
-    private void askSite() {
+    /**
+     * Finds out what the site wants before a post, shows it, and then sends. The refusal is what the
+     * site said to the last try, when that is why it is asked again.
+     */
+    private void askSite(@Nullable String refusal) {
         final AddedSite site = addedSite();
         if (site == null || submission == null || submission.isSending() || !isAdded()) return;
         InputMethodManager input = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -965,24 +989,34 @@ public class PostFragment extends BottomSheetDialogFragment {
                     return captcha;
                 })
                 .compose(DatabaseUtils.applySingleSchedulers())
-                .subscribe(this::showSiteQuestion, error -> {
+                .subscribe(captcha -> showSiteQuestion(captcha, refusal), error -> {
                     setSending(false);
                     showPostError(getString(R.string.post_attempt_failed, error.getLocalizedMessage()));
                     offerSitePage(error);
+                    explainFailure(error);
                 });
     }
 
-    private void showSiteQuestion(Captcha captcha) {
+    private void showSiteQuestion(Captcha captcha, @Nullable String refusal) {
         setSending(false);
-        if (!isAdded() || getChildFragmentManager().isStateSaved()) return;
+        if (!isAdded()) return;
+        if (getChildFragmentManager().isStateSaved()) {
+            // The app went to the background in the meantime, where nothing can be shown.
+            showPostError(getString(R.string.site_send_again));
+            return;
+        }
         postError.setVisibility(View.GONE);
         if (captcha instanceof Captcha.Page) {
             showPostError(getString(R.string.site_page_needed));
             offerSitePage(null);
             return;
         }
-        final SiteCaptchaDialog dialog = SiteCaptchaDialog.create(captcha);
-        if (dialog == null) {
+        final SiteCaptchaDialog dialog = SiteCaptchaDialog.create(captcha, refusal);
+        if (dialog == null && refusal != null) {
+            // It would only refuse again.
+            showPostError(getString(R.string.post_attempt_failed, refusal));
+            offerSitePage(null);
+        } else if (dialog == null) {
             sendToSite(null);
         } else {
             dialog.show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
@@ -1003,6 +1037,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         }
         final Draft draft = new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
                 orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null);
+        showPostError(getString(R.string.site_sending_post));
         submission.submit(Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).post(draft, answer)));
         if (postListener != null) postListener.onStartPost();
     }
@@ -1021,15 +1056,38 @@ public class PostFragment extends BottomSheetDialogFragment {
                 : refusedPage != null ? refusedPage : site.formUrl(boardName, isNewPost ? 0 : threadId);
         openSitePage.setText(check != null || refusedPage != null ? R.string.site_check_open : R.string.site_open_page);
         openSitePage.setVisibility(View.VISIBLE);
-        openSitePage.setOnClickListener(view -> {
-            saveFormData();
-            if (check == null && refusedPage == null && !TextUtils.isEmpty(comment)) {
-                android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
-                        requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("post", comment));
-            }
-            startActivity(SiteWindowActivity.intent(requireContext(), site.getId(), page, check != null));
-        });
+        openSitePage.setOnClickListener(view -> openSitePage(site, page, check != null, check != null || refusedPage != null));
+    }
+
+    /** Opens the site in the app, either for a check or, with the text ready to paste, to post there. */
+    private void openSitePage(AddedSite site, String page, boolean closesItself, boolean isCheck) {
+        saveFormData();
+        final Intent intent = SiteWindowActivity.intent(requireContext(), site.getId(), page, closesItself);
+        if (isCheck) {
+            siteCheck.launch(intent);
+            return;
+        }
+        if (!TextUtils.isEmpty(comment)) {
+            final android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                    requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("post", comment));
+        }
+        startActivity(intent);
+    }
+
+    /** The line in the form is easy to miss, so what an added site says is also shown on its own. */
+    private void explainFailure(Throwable error) {
+        if (addedSite() == null || !isAdded() || getChildFragmentManager().isStateSaved()) return;
+        final boolean check = SiteChecks.find(error) != null;
+        final boolean refused = check || error instanceof PostRefusedException;
+        final MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(refused ? R.string.site_post_failed : R.string.site_post_unsure)
+                .setMessage(error.getLocalizedMessage())
+                .setNegativeButton(R.string.ok, null);
+        if (check || refused && ((PostRefusedException) error).getPage() != null) {
+            dialog.setPositiveButton(R.string.site_check_open, (d, which) -> openSitePage.performClick());
+        }
+        dialog.show();
     }
 
     private void startPostCall() {

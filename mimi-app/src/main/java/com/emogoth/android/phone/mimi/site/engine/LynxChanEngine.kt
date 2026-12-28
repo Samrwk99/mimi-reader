@@ -8,11 +8,16 @@ import com.mimireader.chanlib.models.ChanPost
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okio.ByteString.Companion.decodeBase64
 import retrofit2.HttpException
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.text.ParseException
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 /** LynxChan, including Endchan's old version, Kohlchan and 8chan.moe. */
 class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http) {
@@ -42,7 +47,13 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
     override fun catalog(board: String): List<ChanPost> =
             http.json(http.url(board, "catalog.json")).let { json ->
                 json.asList().ifEmpty { json.asObjectOrNull()?.list("threads").orEmpty() }
-            }.mapNotNull { it.asObjectOrNull() }.mapNotNull { post(it, 0) }
+            }.mapNotNull { it.asObjectOrNull() }.let(::inOrder).mapNotNull { post(it, 0) }
+
+    /** Pinned threads, then the ones with the newest replies, whatever order the site's copy is in. */
+    private fun inOrder(threads: List<JsonObject>): List<JsonObject> {
+        if (threads.any { it.text("lastBump") == null }) return threads
+        return threads.sortedWith(compareByDescending<JsonObject> { it.flag("pinned") }.thenByDescending { it.text("lastBump") })
+    }
 
     override fun thread(board: String, threadId: Long): List<ChanPost> {
         val json = http.json(http.url(board, "res", "$threadId.json")).asObjectOrNull() ?: return emptyList()
@@ -109,21 +120,121 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
     }
 
     override fun captcha(board: String, threadId: Long): Captcha {
-        val needed = captchaDemanded(board) || if (threadId > 0) {
-            val json = http.json(http.url(board, "res", "$threadId.json")).asObjectOrNull()
-            rememberMost(board, json)
-            json?.flag("captcha") == true
-        } else {
-            val json = http.json(http.url(board, "1.json")).asObjectOrNull()
-            rememberMost(board, json)
-            json != null && (json.int("captchaMode") > 0 || json.flag("globalCaptcha") || json.flag("captcha"))
-        }
-        if (!needed) return Captcha.None
-        // The site ties the picture to a cookie, so the answer alone is enough to send back.
+        val needed = boardWantsCaptcha(board, threadId)
+        if (passNeeded()) return picture(board, PASS, "This site checks new visitors before their first post.")
+        return if (needed) picture(board, "", null) else Captcha.None
+    }
+
+    private fun boardWantsCaptcha(board: String, threadId: Long): Boolean {
+        val json = http.json(if (threadId > 0) http.url(board, "res", "$threadId.json") else http.url(board, "1.json")).asObjectOrNull()
+        rememberMost(board, json)
+        return captchaDemanded(board) || json != null && (json.flag("captcha")
+                || threadId <= 0 && (json.int("captchaMode") > 0 || json.flag("globalCaptcha")))
+    }
+
+    private fun picture(board: String, id: String, question: String?): Captcha {
         val address = http.resolve("/captcha.js").toHttpUrl().newBuilder()
-        if (old) address.addQueryParameter("forceNew", "1").addQueryParameter("boardUri", board)
+        if (old) {
+            address.addQueryParameter("forceNew", "1").addQueryParameter("boardUri", board)
+        } else {
+            // While the site remembers the last one it sends that again, even when it was already used.
+            http.removeCookie("captchaid")
+        }
+        // The site ties the picture to a cookie, so only the answer has to be kept.
         val image = http.bytes(address.addQueryParameter("d", System.currentTimeMillis().toString()).build())
-        return Captcha.Text("", image, null, System.currentTimeMillis() + CAPTCHA_MILLIS)
+        return Captcha.Text(id, image, question, System.currentTimeMillis() + captchaMillis())
+    }
+
+    private fun captchaMillis(): Long {
+        val end = http.cookie("captchaexpiration")?.toHttpDate() ?: return CAPTCHA_MILLIS
+        // Only believed when it makes sense, because the phone's clock may be wrong.
+        return (end - System.currentTimeMillis()).takeIf { it in 20_000..CAPTCHA_MILLIS } ?: CAPTCHA_MILLIS
+    }
+
+    private fun String.toHttpDate(): Long? = try {
+        SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(this)?.time
+    } catch (e: ParseException) {
+        null
+    }
+
+    // ---- the pass some of these sites want before a first post
+
+    // The site turned down a post for lack of a pass, although it hadn't said that it wants one.
+    @Volatile
+    private var passWanted = false
+
+    private fun passNeeded(): Boolean {
+        if (old) return false
+        val pass = try {
+            http.json(http.resolve("/blockBypass.js?json=1").toHttpUrl()).asObjectOrNull()?.obj("data")
+        } catch (e: BrowserCheckException) {
+            // Older versions answer with a page.
+            null
+        } catch (e: HttpException) {
+            null
+        }
+        val valid = pass?.flag("valid") == true
+        // Got on the site's own page, but left before the page was done with it.
+        if (valid && pass?.has("validated") == true && !pass.flag("validated") && finishPass()) {
+            passWanted = false
+            return false
+        }
+        if (passWanted) return true
+        return pass?.int("mode") == PASS_ALWAYS && !(valid && (!pass.has("validated") || pass.flag("validated")))
+    }
+
+    /** Trades the user's captcha answer for a pass. */
+    private fun earnPass(draft: Draft, answer: CaptchaAnswer) {
+        val reply = form(draft, "renewBypass", "captcha" to answer.values.firstOrNull().orEmpty().trim())
+        val json = reply.json.asObjectOrNull() ?: throw unclearHere(draft, reply)
+        when (json.text("status")) {
+            "ok" -> if (!finishPass()) throw CaptchaWantedException("That took too long, or the site didn't accept it. Please try once more.")
+            "hashcash" -> {
+                passWanted = false
+                throw PostRefusedException("The site has one more check, which only its own page can do.",
+                        http.resolve("/addon.js/hashcash?action=get"))
+            }
+            else -> throw CaptchaWantedException(plain(json.get("data").asTextOrNull()).ifEmpty { "The site didn't accept that answer." })
+        }
+        passWanted = false
+    }
+
+    /** True when the pass is ready to use. See [PassProof] for what may still have to be done. */
+    private fun finishPass(): Boolean {
+        val pass = http.cookie("bypass") ?: return false
+        if (pass.length <= PASS_HASH) return true
+        val hash = pass.substring(PASS_HASH).decodeBase64()?.toByteArray() ?: return false
+        val code = PassProof.find(pass.substring(PASS_SESSION, PASS_HASH), hash) ?: return false
+        return form(null, "validateBypass", "code" to code.toString()).json.asObjectOrNull()?.text("status") == "ok"
+    }
+
+    private fun form(draft: Draft?, action: String, vararg fields: Pair<String, String>): Reply {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+        fields.forEach { (name, value) -> body.addFormDataPart(name, value) }
+        return send(draft, action, body.build())
+    }
+
+    private fun send(draft: Draft?, action: String, body: RequestBody): Reply {
+        val page = if (draft == null) "${config.address}/" else formUrl(draft.board, draft.threadId)
+        try {
+            return http.send(http.resolve("/$action.js?json=1").toHttpUrl(), body, page)
+        } catch (e: BrowserCheckException) {
+            // Kohlchan only checks people who post, so its other pages would show nothing to pass.
+            throw if (config.id == KOHLCHAN) PostRefusedException(CHECK_FIRST, http.resolve(KOHLCHAN_CHECK)) else e
+        }
+    }
+
+    private fun unclearHere(draft: Draft, reply: Reply): IOException =
+            if (config.id == KOHLCHAN && reply.code == 403) PostRefusedException(CHECK_FIRST, http.resolve(KOHLCHAN_CHECK))
+            else unclear(draft.board, reply)
+
+    /** What to send as the captcha. The site's own page also has the answer checked before the post. */
+    private fun solved(draft: Draft, answer: CaptchaAnswer): String {
+        val text = answer.values.firstOrNull().orEmpty().trim()
+        val id = http.cookie("captchaid") ?: return text
+        val json = form(draft, "solveCaptcha", "captchaId" to id, "answer" to text).json.asObjectOrNull() ?: return text
+        if (json.text("status") == "ok") return id
+        throw CaptchaWantedException(plain(json.get("data").asTextOrNull()).ifEmpty { "The site didn't accept that answer." })
     }
 
     /** Endchan still runs a version from before posts were sent as forms. */
@@ -141,7 +252,7 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
             }))
             // Nothing was posted yet, so a wrong answer is safe to try again.
             if (solved.json.asObjectOrNull()?.text("status") != "ok") {
-                throw refused(draft.board, "The captcha answer wasn't accepted. Please try again.")
+                throw CaptchaWantedException("The captcha answer wasn't accepted. Please try again.")
             }
         }
         val parameters = JsonObject().apply {
@@ -161,6 +272,14 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
 
     override fun post(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt {
         if (old) return postOld(draft, answer)
+        val newPass = answer?.id == PASS
+        if (answer != null && newPass) {
+            earnPass(draft, answer)
+            if (boardWantsCaptcha(draft.board, draft.threadId)) {
+                throw CaptchaWantedException("That worked. This board also wants a captcha for each post.")
+            }
+        }
+        val captcha = answer?.takeUnless { newPass }?.let { solved(draft, it) }
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("boardUri", draft.board)
                 .addFormDataPart("message", draft.comment)
@@ -170,7 +289,7 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
         if (draft.email.isNotEmpty()) body.addFormDataPart("email", draft.email)
         if (draft.subject.isNotEmpty()) body.addFormDataPart("subject", draft.subject)
         if (draft.spoiler) body.addFormDataPart("spoiler", "true")
-        answer?.values?.firstOrNull()?.let { body.addFormDataPart("captcha", it.trim()) }
+        captcha?.let { body.addFormDataPart("captcha", it) }
         draft.files.forEach {
             val type = mimeType(it.name)
             body.addFormDataPart("fileSha256", sha256(it))
@@ -179,17 +298,16 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
             body.addFormDataPart("fileName", it.name)
             body.addFormDataPart("files", it.name, it.asRequestBody(type.toMediaTypeOrNull()))
         }
-        val path = if (draft.threadId > 0) "/replyThread.js?json=1" else "/newThread.js?json=1"
-        val reply = http.send(http.resolve(path).toHttpUrl(), body.build(), formUrl(draft.board, draft.threadId))
+        val reply = send(draft, if (draft.threadId > 0) "replyThread" else "newThread", body.build())
+        if (!newPass && reply.json.asObjectOrNull()?.text("status") == "bypassable") {
+            passWanted = true
+            throw CaptchaWantedException("The site wants an extra check before you can post.")
+        }
         return receipt(draft, reply)
     }
 
     private fun receipt(draft: Draft, reply: Reply): PostingProtocol.Receipt {
-        val json = reply.json.asObjectOrNull()
-        if (json == null) {
-            if (reply.code == 200) throw PostUnconfirmedException()
-            throw refused(draft.board, "The site answered with error ${reply.code}")
-        }
+        val json = reply.json.asObjectOrNull() ?: throw unclearHere(draft, reply)
         val data = json.get("data")
         when (json.text("status")) {
             "ok" -> {
@@ -219,6 +337,14 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
     }
 
     private companion object {
+        const val PASS = "pass"
+        const val PASS_ALWAYS = 2
+        // A pass is made of an id, a session, and a hash until it has been completed.
+        const val PASS_SESSION = 24
+        const val PASS_HASH = 24 + 344
+        const val KOHLCHAN = "kohlchan.net"
+        const val KOHLCHAN_CHECK = "/unlocked.html"
+        const val CHECK_FIRST = "The site wants to check your browser before you can post."
         const val THUMB_SIZE = 220f
         const val OLD_MAX_PASSWORD = 8
         const val CAPTCHA_MILLIS = 5 * 60 * 1000L
