@@ -5,18 +5,23 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import okhttp3.CacheControl
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.internal.http2.StreamResetException
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import retrofit2.HttpException
 import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 import java.nio.charset.Charset
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -30,6 +35,11 @@ class BrowserCheckException(val siteId: String, val url: String) : IOException("
     @Volatile
     internal var counts = true
 }
+
+/** The connection ended before the site answered, so it may or may not have read what was sent. */
+class ConnectionBrokenException(cause: IOException) : IOException(
+        "The connection broke off before the site answered (${cause.message ?: cause.javaClass.simpleName}). " +
+                "Check the thread before trying again; your text is still here.", cause)
 
 /** What a site said to a post. [json] is null when it answered with a web page. [url] is where that page is. */
 class Reply(val code: Int, val text: String, val json: JsonElement?, val url: HttpUrl)
@@ -47,6 +57,24 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
             .writeTimeout(SEND_TIMEOUT_MINUTES, TimeUnit.MINUTES)
             .build()
 
+    // HTTP/2 shares one connection between everything, and some servers break off a post on it. These
+    // sites always get a connection of their own, and others once it has happened.
+    @Volatile
+    private var ownConnection = siteId in BREAKS_OFF_POSTS
+
+    private fun OkHttpClient.onOwnConnection() = newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .build()
+
+    private val ownSender by lazy { sender.onOwnConnection() }
+
+    private fun read(request: Request): Response = try {
+        reader.newCall(request).execute()
+    } catch (e: StreamResetException) {
+        reader.onOwnConnection().newCall(request).execute()
+    }
+
     /** Builds an address on the site. Names such as "λ" are encoded. */
     fun url(vararg segments: String): HttpUrl =
             address.toHttpUrl().newBuilder().apply { segments.forEach { addPathSegment(it) } }.build()
@@ -54,7 +82,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
     fun resolve(link: String): String = "$address/".toHttpUrl().resolve(link)?.toString() ?: link
 
     fun json(url: HttpUrl): JsonElement {
-        reader.newCall(get(url).header("Accept", "application/json, */*;q=0.5").build()).execute().use { response ->
+        read(get(url).header("Accept", "application/json, */*;q=0.5").build()).use { response ->
             val body = response.body?.string().orEmpty()
             requireAnswer(response, body, url, wantsData = true)
             return parseOrNull(body) ?: throw InvalidApiResponseException("Not valid data: $url")
@@ -62,7 +90,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
     }
 
     fun page(url: HttpUrl, charset: Charset = Charsets.UTF_8): Document {
-        reader.newCall(get(url).build()).execute().use { response ->
+        read(get(url).build()).use { response ->
             val body = response.body?.bytes()?.toString(charset).orEmpty()
             requireAnswer(response, body, url, wantsData = false)
             return Jsoup.parse(body, response.request.url.toString())
@@ -70,7 +98,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
     }
 
     fun bytes(url: HttpUrl): ByteArray {
-        reader.newCall(get(url).build()).execute().use { response ->
+        read(get(url).build()).use { response ->
             val body = response.body?.bytes() ?: ByteArray(0)
             val type = response.header("Content-Type").orEmpty()
             if (!response.isSuccessful || type.startsWith("text/html")) {
@@ -80,14 +108,17 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
         }
     }
 
-    /** Sends one post. Never repeated here, because the first try may have gone through. */
+    /**
+     * Sends one post, only once, because the first try may have gone through. The steps before a post
+     * are [repeatable].
+     */
     fun send(url: HttpUrl, body: RequestBody, referer: String, headers: Map<String, String> = emptyMap(),
-             charset: Charset = Charsets.UTF_8, moved: Boolean = false): Reply {
+             charset: Charset = Charsets.UTF_8, moved: Boolean = false, repeatable: Boolean = false): Reply {
         val request = Request.Builder().url(url).post(body)
                 .header("Referer", referer)
                 .header("Origin", address)
         headers.forEach { (name, value) -> request.header(name, value) }
-        val elsewhere = sender.newCall(request.build()).execute().use { response ->
+        val elsewhere = deliver(request.build(), repeatable).use { response ->
             val end = response.request.url
             val text = response.body?.bytes()?.toString(charset).orEmpty()
             if (wantsCheck(response) || looksLikeCheck(response.code, text)) throw BrowserCheckException(siteId, referer)
@@ -97,7 +128,21 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
             }
             end
         }
-        return send(elsewhere, body, referer, headers, charset, moved = true)
+        return send(elsewhere, body, referer, headers, charset, moved = true, repeatable = repeatable)
+    }
+
+    private fun deliver(request: Request, repeatable: Boolean): Response = try {
+        (if (ownConnection) ownSender else sender).newCall(request).execute()
+    } catch (e: StreamResetException) {
+        val first = !ownConnection
+        ownConnection = true
+        if (repeatable && first) ownSender.newCall(request).execute() else throw ConnectionBrokenException(e)
+    } catch (e: UnknownHostException) {
+        throw e
+    } catch (e: ConnectException) {
+        throw e
+    } catch (e: IOException) {
+        throw ConnectionBrokenException(e)
     }
 
     fun cookie(name: String): String? =
@@ -134,8 +179,9 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
 
     companion object {
         private const val SEND_TIMEOUT_MINUTES = 3L
+        private val BREAKS_OFF_POSTS = setOf("8chan.st", "8chan.moe", "8chan.se", "8chan.cc")
         private val CHECK_SIGNS = listOf("cf-challenge", "challenge-platform", "just a moment", "checking your browser",
-                "verify you are human", "powblock", "mcchallenge", "ddos-guard", "enable javascript and cookies", "making sure you&#39;re not a bot", "making sure you're not a bot")
+                "verify you are human", "powblock", "proof of work required", "mcchallenge", "ddos-guard", "enable javascript and cookies", "making sure you&#39;re not a bot", "making sure you're not a bot")
         // Cloudflare adds this to ordinary pages too, so it says nothing about a check.
         private const val HARMLESS_SCRIPT = "challenge-platform/scripts/jsd"
 

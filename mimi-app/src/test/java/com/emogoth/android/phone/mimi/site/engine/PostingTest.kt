@@ -1,6 +1,7 @@
 package com.emogoth.android.phone.mimi.site.engine
 
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -181,9 +182,30 @@ class PostingTest {
         }
         assertThrows(BrowserCheckException::class.java) { lynx().post(draft(), null) }
 
+        // It answers posts differently, and the page to pass it on has to be one that shows when it's over.
+        site.answer("/replyThread.js") { MockResponse().setResponseCode(403).setBody("<!DOCTYPE html><title>403 Proof of Work required</title>") }
+        val check = assertThrows(BrowserCheckException::class.java) { lynx().post(draft(), null) }
+        assertEquals("${site.address}/b/res/5.json", check.url)
+
         site.html("/replyThread.js", "<title>Something odd</title>")
         val odd = assertThrows(PostUnconfirmedException::class.java) { lynx().post(draft(), null) }
         assertTrue(odd.message!!, odd.message!!.contains("Something odd"))
+    }
+
+    @Test
+    fun aBrokenConnectionIsNeverAnsweredWithASecondPost() {
+        site.answer("/replyThread.js") { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+        assertThrows(ConnectionBrokenException::class.java) { lynx().post(draft(), null) }
+        assertEquals(1, paths().count { it == "POST /replyThread.js" })
+
+        // Before the post itself it is certain that nothing was posted.
+        thread(true)
+        captchas()
+        site.answer("/solveCaptcha.js") { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+        val engine = lynx()
+        val captcha = engine.captcha("b", 5) as Captcha.Text
+        assertThrows(PostRefusedException::class.java) { engine.post(draft(), CaptchaAnswer(captcha.id, listOf("abcdef"))) }
+        assertEquals(1, paths().count { it == "POST /replyThread.js" })
     }
 
     @Test

@@ -635,6 +635,8 @@ public class PostFragment extends BottomSheetDialogFragment {
     private void setSending(boolean sending) {
         setCancelable(!sending);
         if (getView() != null) setEnabledRecursively(getView(), !sending);
+        // An icon looks the same when it can't be tapped, so this one is faded.
+        if (sendButton != null) sendButton.setAlpha(sending ? 0.3f : 1f);
     }
 
     private void setEnabledRecursively(View view, boolean enabled) {

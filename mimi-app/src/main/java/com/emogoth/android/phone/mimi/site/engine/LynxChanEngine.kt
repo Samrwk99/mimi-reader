@@ -125,8 +125,12 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
         return if (needed) picture(board, "", null) else Captcha.None
     }
 
+    /** As a page to check the browser on, this one also shows when the check is over. */
+    private fun dataUrl(board: String, threadId: Long) =
+            if (threadId > 0) http.url(board, "res", "$threadId.json") else http.url(board, "1.json")
+
     private fun boardWantsCaptcha(board: String, threadId: Long): Boolean {
-        val json = http.json(if (threadId > 0) http.url(board, "res", "$threadId.json") else http.url(board, "1.json")).asObjectOrNull()
+        val json = http.json(dataUrl(board, threadId)).asObjectOrNull()
         rememberMost(board, json)
         return captchaDemanded(board) || json != null && (json.flag("captcha")
                 || threadId <= 0 && (json.int("captchaMode") > 0 || json.flag("globalCaptcha")))
@@ -211,16 +215,22 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
     private fun form(draft: Draft?, action: String, vararg fields: Pair<String, String>): Reply {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
         fields.forEach { (name, value) -> body.addFormDataPart(name, value) }
-        return send(draft, action, body.build())
+        return try {
+            send(draft, action, body.build(), repeatable = true)
+        } catch (e: ConnectionBrokenException) {
+            throw PostRefusedException("The connection broke off while the captcha was being checked " +
+                    "(${e.cause?.message ?: "no reason given"}). Please try again.")
+        }
     }
 
-    private fun send(draft: Draft?, action: String, body: RequestBody): Reply {
+    private fun send(draft: Draft?, action: String, body: RequestBody, repeatable: Boolean = false): Reply {
         val page = if (draft == null) "${config.address}/" else formUrl(draft.board, draft.threadId)
         try {
-            return http.send(http.resolve("/$action.js?json=1").toHttpUrl(), body, page)
+            return http.send(http.resolve("/$action.js?json=1").toHttpUrl(), body, page, repeatable = repeatable)
         } catch (e: BrowserCheckException) {
             // Kohlchan only checks people who post, so its other pages would show nothing to pass.
-            throw if (config.id == KOHLCHAN) PostRefusedException(CHECK_FIRST, http.resolve(KOHLCHAN_CHECK)) else e
+            throw if (config.id == KOHLCHAN) PostRefusedException(CHECK_FIRST, http.resolve(KOHLCHAN_CHECK))
+                else if (draft != null) BrowserCheckException(config.id, dataUrl(draft.board, draft.threadId).toString()) else e
         }
     }
 

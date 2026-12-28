@@ -53,7 +53,6 @@ import com.emogoth.android.phone.mimi.BuildConfig;
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.EditFiltersActivity;
 import com.emogoth.android.phone.mimi.activity.MimiActivity;
-import com.emogoth.android.phone.mimi.activity.SiteWindowActivity;
 import com.emogoth.android.phone.mimi.adapter.BoardDropDownAdapter;
 import com.emogoth.android.phone.mimi.adapter.PostItemsAdapter;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
@@ -69,7 +68,7 @@ import com.emogoth.android.phone.mimi.interfaces.ContentInterface;
 import com.emogoth.android.phone.mimi.interfaces.PostItemClickListener;
 import com.emogoth.android.phone.mimi.interfaces.TabInterface;
 import com.emogoth.android.phone.mimi.site.BoardName;
-import com.emogoth.android.phone.mimi.site.SiteChecks;
+import com.emogoth.android.phone.mimi.dialog.SiteCheckPrompt;
 import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.FourChanUtil;
@@ -173,7 +172,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     private boolean createNewPostFragment;
     private Disposable fetchBoardsDisposable;
     private Snackbar cachedContentSnackbar;
-    private boolean reloadAfterCheck;
+    private final SiteCheckPrompt siteCheck = new SiteCheckPrompt(this, () -> boardName, () -> refreshBoard(true));
 
     private CatalogViewModel viewModel;
 
@@ -598,6 +597,11 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                 .subscribe(catalog -> {
                     Log.d(LOG_TAG, "Finished fetching catalog");
                     RxUtil.safeUnsubscribe(savedCopySubscription);
+                    if (catalog instanceof CachedCatalog) {
+                        siteCheck.onError(((CachedCatalog) catalog).getError());
+                    } else {
+                        siteCheck.onLoaded();
+                    }
                     if (catalog.getPosts().size() > 0) {
                         catalogResponse(catalog, null, refreshing);
                         if (catalog instanceof CachedCatalog) {
@@ -614,6 +618,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                     }
                 }, throwable -> {
                     showError(getString(NetworkErrorMessage.resourceFor(throwable)));
+                    siteCheck.onError(throwable);
                     Log.e(LOG_TAG, "Error fetching catalog", throwable);
                 });
     }
@@ -755,7 +760,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
         if (errorContainer != null) {
             errorText.setText(msg);
             if (Sites.of(boardName) != Sites.FOURCHAN) {
-                errorContainer.setOnClickListener(view -> openSiteCheck());
+                errorContainer.setOnClickListener(view -> siteCheck.open());
             }
             errorContainer.setVisibility(View.VISIBLE);
         }
@@ -772,25 +777,16 @@ public class PostItemsListFragment extends MimiFragmentBase implements
         dismissCachedContentWarning();
         cachedContentSnackbar = Snackbar.make(getView(), R.string.cached_content_warning, Snackbar.LENGTH_INDEFINITE)
                 .setAction(R.string.retry, view -> {
-                    if (!openSiteCheck()) refreshBoard(false);
+                    if (!siteCheck.open()) refreshBoard(false);
                 });
         cachedContentSnackbar.show();
         Log.w(LOG_TAG, "Showing cached catalog after a recoverable refresh error", error);
     }
 
-    /** False when the board's site isn't waiting for a browser check. */
-    private boolean openSiteCheck() {
-        reloadAfterCheck = getActivity() != null && SiteWindowActivity.openCheck(getActivity(), boardName);
-        return reloadAfterCheck;
-    }
-
     @Override
     public void onResume() {
         super.onResume();
-        if (reloadAfterCheck) {
-            reloadAfterCheck = false;
-            if (!SiteChecks.isWaiting(boardName)) refreshBoard(true);
-        }
+        siteCheck.onShown(false);
     }
 
     private void dismissCachedContentWarning() {

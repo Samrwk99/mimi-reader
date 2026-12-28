@@ -713,6 +713,8 @@
     <string name="site_remove_question">Remove %1$s, with its history, bookmarks and filters?</string>
     <string name="site_check_needed">This site wants to check your browser first. Tap this message, or Retry, to open the check.</string>
     <string name="site_check_again">This site wants to check your browser first. Tap Check again if this doesn’t carry on by itself.</string>
+    <string name="site_check_question">%1$s wants to check your browser before it shows anything. Open its page now? The app loads again by itself afterwards.</string>
+    <string name="not_now">Not now</string>
     <string name="site_check_open">Open the check</string>
     <string name="site_check_instructions">Pass the site’s check below. The app carries on by itself afterwards. If the page looks normal but nothing happens, tap Done.</string>
     <string name="site_page_instructions">This is the site’s own page. Tap Done when you’re finished.</string>

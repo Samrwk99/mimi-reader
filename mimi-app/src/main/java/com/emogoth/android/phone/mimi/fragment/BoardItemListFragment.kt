@@ -22,7 +22,6 @@ import androidx.recyclerview.widget.RecyclerView
 import com.emogoth.android.phone.mimi.BuildConfig
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.activity.MimiActivity
-import com.emogoth.android.phone.mimi.activity.SiteWindowActivity
 import com.emogoth.android.phone.mimi.adapter.BoardListAdapter
 import com.emogoth.android.phone.mimi.adapter.BoardListAdapter.OnBoardClickListener
 import com.emogoth.android.phone.mimi.app.MimiApplication
@@ -39,6 +38,7 @@ import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySingleSchedulers
 import com.emogoth.android.phone.mimi.db.MimiDatabase.Companion.getInstance
 import com.emogoth.android.phone.mimi.db.PostTableConnection
 import com.emogoth.android.phone.mimi.db.models.Board
+import com.emogoth.android.phone.mimi.dialog.SiteCheckPrompt
 import com.emogoth.android.phone.mimi.dialog.SiteListDialog
 import com.emogoth.android.phone.mimi.interfaces.BoardItemClickListener
 import com.emogoth.android.phone.mimi.interfaces.ContentInterface
@@ -47,7 +47,6 @@ import com.emogoth.android.phone.mimi.interfaces.TabInterface
 import com.emogoth.android.phone.mimi.site.AddedSite
 import com.emogoth.android.phone.mimi.site.BoardName
 import com.emogoth.android.phone.mimi.site.Site
-import com.emogoth.android.phone.mimi.site.SiteChecks
 import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -123,7 +122,7 @@ class BoardItemListFragment
     private var toolbar: Toolbar? = null
     private var chanConnector: ChanConnector? = null
     private var shownSite: Site = Sites.FOURCHAN
-    private var reloadAfterCheck = false
+    private val siteCheck = SiteCheckPrompt(this, { siteBoards }, Runnable { initDatabase() })
 
     /** A board name without a board, which still says which site's boards are meant. */
     private val siteBoards: String get() = BoardName.of("", shownSite.id)
@@ -314,7 +313,7 @@ class BoardItemListFragment
                         if (manageBoardsMenuItem != null) {
                             manageBoardsMenuItem?.isEnabled = true
                         }
-                    } else if (openSiteCheck()) {
+                    } else if (siteCheck.open()) {
                         // Nothing was wrong with the name. The site wants its check passed first.
                         return@subscribe
                     } else if (allBoards.isNotEmpty()) {
@@ -344,6 +343,7 @@ class BoardItemListFragment
             return
         }
         shownSite = site
+        siteCheck.onLoaded()
         RxUtil.safeUnsubscribe(boardInfoSubscription)
         RxUtil.safeUnsubscribe(fetchBoardsSubscription)
         RxUtil.safeUnsubscribe(watchDatabaseSubscription)
@@ -453,6 +453,7 @@ class BoardItemListFragment
                     watchDatabase()
                     // 4chan keeps its general message here. Other sites can need the user to do something.
                     showError(throwable.takeIf { shownSite.id != Sites.FOURCHAN_ID })
+                    siteCheck.onError(throwable)
                 }
     }
 
@@ -480,12 +481,14 @@ class BoardItemListFragment
                 .compose(applySingleSchedulers())
                 .subscribe({
                     dismissCachedContentWarning()
+                    siteCheck.onLoaded()
                     if (!editMode) {
                         // Show what was just saved. This also clears an earlier error.
                         watchDatabase()
                     }
                 }, { throwable ->
                     Log.e(LOG_TAG, "Error while fetching list of boards from the network", throwable)
+                    siteCheck.onError(throwable)
                     if (allBoards.isNotEmpty()) {
                         showCachedContent(throwable)
                     } else {
@@ -494,17 +497,8 @@ class BoardItemListFragment
                 })
     }
 
-    /** False when the site isn't waiting for a browser check. */
-    private fun openSiteCheck(): Boolean {
-        reloadAfterCheck = SiteWindowActivity.openCheck(context ?: return false, siteBoards)
-        return reloadAfterCheck
-    }
-
     /** The first load also decides which boards are visible, so it can't be skipped. */
     private fun reload() {
-        if (openSiteCheck()) {
-            return
-        }
         if (allBoards.isEmpty()) {
             initDatabase()
         } else {
@@ -547,7 +541,7 @@ class BoardItemListFragment
         val errorStub = rootView?.findViewById<ViewStub>(R.id.error_container)
         errorStub?.setOnInflateListener { _: ViewStub?, view: View ->
             view.findViewById<TextView>(R.id.error_message).setText(messageResource)
-            view.findViewById<View>(R.id.retry_button).setOnClickListener { reload() }
+            view.findViewById<View>(R.id.retry_button).setOnClickListener { if (!siteCheck.open()) reload() }
             errorSwitcher?.displayedChildId = view.id
             errorView = view
         }
@@ -559,7 +553,7 @@ class BoardItemListFragment
         dismissCachedContentWarning()
         cachedContentSnackbar = rootView?.let {
             Snackbar.make(it, R.string.cached_content_warning, Snackbar.LENGTH_INDEFINITE)
-                    .setAction(R.string.retry) { reload() }
+                    .setAction(R.string.retry) { if (!siteCheck.open()) reload() }
                     .also(Snackbar::show)
         }
         Log.w(LOG_TAG, "Showing cached boards after a recoverable refresh error", error)
@@ -617,22 +611,22 @@ class BoardItemListFragment
 
     override fun onResume() {
         super.onResume()
-        val checkPassed = reloadAfterCheck && !SiteChecks.isWaiting(siteBoards)
-        reloadAfterCheck = false
         if (shownSite !== Sites.current) {
             // Chosen on another screen, or removed there.
             loadOnResume = false
             showCurrentSite()
-        } else if (loadOnResume || checkPassed) {
+        } else if (loadOnResume) {
             loadOnResume = false
             initDatabase()
+        } else {
+            siteCheck.onShown(false)
         }
     }
 
     override fun onPause() {
         super.onPause()
         // Leaving cancels the loading below, so it has to start again on return.
-        loadOnResume = allBoards.isEmpty()
+        loadOnResume = allBoards.isEmpty() && !siteCheck.blocked
         RxUtil.safeUnsubscribe(initDatabaseDisposable)
         RxUtil.safeUnsubscribe(fetchBoardsSubscription)
         RxUtil.safeUnsubscribe(watchDatabaseSubscription)
@@ -826,6 +820,7 @@ class BoardItemListFragment
     override fun setUserVisibleHint(isVisibleToUser: Boolean) {
         super.setUserVisibleHint(isVisibleToUser)
         if (isVisibleToUser) {
+            siteCheck.onShown(true)
             if (activity is IToolbarContainer) {
                 val toolbarContainer = activity as IToolbarContainer?
                 toolbarContainer?.setExpandedToolbar(true, true)

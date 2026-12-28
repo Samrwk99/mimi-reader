@@ -59,7 +59,6 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import com.emogoth.android.phone.mimi.BuildConfig;
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.MimiActivity;
-import com.emogoth.android.phone.mimi.activity.SiteWindowActivity;
 import com.emogoth.android.phone.mimi.activity.TabsActivity;
 import com.emogoth.android.phone.mimi.activity.WebActivity;
 import com.emogoth.android.phone.mimi.adapter.ThreadListAdapter;
@@ -80,7 +79,7 @@ import com.emogoth.android.phone.mimi.interfaces.TabInterface;
 import com.emogoth.android.phone.mimi.interfaces.ThumbnailClickListener;
 import com.emogoth.android.phone.mimi.model.OutsideLink;
 import com.emogoth.android.phone.mimi.site.BoardName;
-import com.emogoth.android.phone.mimi.site.SiteChecks;
+import com.emogoth.android.phone.mimi.dialog.SiteCheckPrompt;
 import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.GalleryScrollReceiver;
@@ -154,7 +153,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private int loaderId = LOADER_ID;
     private TextView closeMessageButton;
     private TextView retryMessageButton;
-    private boolean reloadAfterCheck;
+    private final SiteCheckPrompt siteCheck = new SiteCheckPrompt(this, () -> boardName, () -> refresh(true));
     private SwipeRefreshLayout swipeRefreshLayout;
     private boolean createNewPostFragment = false;
     //    private boolean isWatched;
@@ -831,13 +830,13 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
     private Single<ChanThread> refreshObservable() {
         return viewModel.fetchThread(true)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
                 .doOnSuccess(chanThread -> {
                     if (chanThread instanceof ErrorChanThread) {
                         onErrorResponse(((ErrorChanThread) chanThread).getError());
                     }
-                })
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread());
+                });
     }
 
     private void showPostFragment() {
@@ -1189,11 +1188,12 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         Log.e(LOG_TAG, "Error: " + error.getLocalizedMessage(), error);
 
         showContent();
+        siteCheck.onError(error);
 
         if (messageText != null) {
             messageText.setText(NetworkErrorMessage.resourceFor(error));
             if (Sites.of(boardName) != Sites.FOURCHAN) {
-                messageText.setOnClickListener(view -> openSiteCheck());
+                messageText.setOnClickListener(view -> siteCheck.open());
             }
         } else if (getActivity() != null) {
             Toast.makeText(getActivity(), NetworkErrorMessage.resourceFor(error), Toast.LENGTH_SHORT).show();
@@ -1227,7 +1227,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             // state. Keep a manual refresh available so a failed tab never becomes a dead end.
             retryMessageButton.setVisibility(View.VISIBLE);
             retryMessageButton.setOnClickListener(view -> {
-                if (!openSiteCheck()) refresh(true);
+                if (!siteCheck.open()) refresh(true);
             });
         }
 
@@ -1236,12 +1236,6 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         }
 
         Log.d(LOG_TAG, "Exception while accessing network", error);
-    }
-
-    /** False when the board's site isn't waiting for a browser check. */
-    private boolean openSiteCheck() {
-        reloadAfterCheck = getActivity() != null && SiteWindowActivity.openCheck(getActivity(), boardName);
-        return reloadAfterCheck;
     }
 
     /** Removed threads are no longer refreshed, so this must only be set when one is really over. */
@@ -1253,6 +1247,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     }
 
     private void hideErrorMessage() {
+        siteCheck.onLoaded();
         if (messageContainer != null) {
             messageContainer.setVisibility(View.GONE);
         }
@@ -1275,10 +1270,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         super.onResume();
 
         fetchIfPending();
-        if (reloadAfterCheck) {
-            reloadAfterCheck = false;
-            if (!SiteChecks.isWaiting(boardName)) refresh(true);
-        }
+        siteCheck.onShown(false);
         RefreshScheduler2.addThread(boardName, threadId);
     }
 
@@ -1395,6 +1387,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     @Override
     public void setUserVisibleHint(boolean isVisibleToUser) {
         super.setUserVisibleHint(isVisibleToUser);
+        if (isVisibleToUser) siteCheck.onShown(true);
 
         if (getActivity() != null) {
             if (toolbar == null) {
