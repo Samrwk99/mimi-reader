@@ -252,4 +252,6 @@
 
     <string name="enable_image_spoilers_pref">enable_image_spoilers_pref</string>
 
+    <string name="always_offer_site_page_pref">always_offer_site_page_pref</string>
+
 </resources>

@@ -50,6 +50,8 @@ class FourChanSite : Site() {
     override fun threadUrl(boardName: String, threadId: Long): String =
             "${FourChanEndpoints.Boards}/$boardName/thread/$threadId"
 
+    override fun boardUrl(boardName: String): String = "${FourChanEndpoints.Boards}/$boardName/"
+
     override fun postUrl(boardName: String, threadId: Long, postId: Long): String =
             threadUrl(boardName, threadId) + if (postId == threadId) "" else "#q$postId"
 

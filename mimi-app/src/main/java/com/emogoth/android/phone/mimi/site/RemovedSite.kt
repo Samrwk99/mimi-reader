@@ -21,6 +21,7 @@ internal class RemovedSite(override val id: String) : Site() {
     override fun spoilerUrl(boardName: String, post: ChanPost): String = ""
     override fun flagUrl(post: ChanPost): String? = null
     override fun threadUrl(boardName: String, threadId: Long): String = "https://$id/"
+    override fun boardUrl(boardName: String): String = "https://$id/"
     override fun postUrl(boardName: String, threadId: Long, postId: Long): String = "https://$id/"
     override fun reportUrl(boardName: String, threadId: Long, postId: Long): String = "https://$id/"
 }

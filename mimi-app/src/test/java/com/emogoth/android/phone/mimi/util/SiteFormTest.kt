@@ -37,4 +37,19 @@ class SiteFormTest {
         assertEquals(10L, SiteForm.read("\"10/77\"")!!.thread)
         for (answer in listOf(null, "null", "\"\"", "\"10/0\"", "\"10/\"", "\"a/b\"", "\"1/2/3\"")) assertNull(answer, SiteForm.read(answer))
     }
+
+    @Test
+    fun readsWhatThePageSays() {
+        val state = SiteForm.state("\"{\\\"ready\\\":\\\"send\\\",\\\"filled\\\":true,\\\"tried\\\":false,\\\"refused\\\":\\\"Too \\\\\\\"fast\\\\\\\"\\\"}\"")
+        assertEquals("send", state.ready)
+        assertTrue(state.filled)
+        assertEquals(false, state.tried)
+        assertEquals("Too \"fast\"", state.refused)
+        assertNull(state.posted)
+        assertEquals(77L, SiteForm.state("\"{\\\"posted\\\":\\\"10/77\\\",\\\"tried\\\":true}\"").posted!!.post)
+        for (answer in listOf(null, "null", "\"\"", "\"{\"", "\"{}\"", "7")) {
+            assertNull(answer, SiteForm.state(answer).ready)
+            assertNull(answer, SiteForm.state(answer).tried)
+        }
+    }
 }

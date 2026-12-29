@@ -81,6 +81,7 @@ import com.emogoth.android.phone.mimi.model.OutsideLink;
 import com.emogoth.android.phone.mimi.site.BoardName;
 import com.emogoth.android.phone.mimi.dialog.SiteCheckPrompt;
 import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.util.BrowserNavigator;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.GalleryScrollReceiver;
 import com.emogoth.android.phone.mimi.util.LayoutType;
@@ -535,6 +536,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         Sites.of(getBoardName()).threadUrl(getBoardName(), getThreadId()));
                 sendIntent.setType("text/plain");
                 startActivity(sendIntent);
+                return true;
+            } else if (itemId == R.id.open_in_browser_menu) {
+                BrowserNavigator.openPage(getActivity(), Sites.of(getBoardName()).threadUrl(getBoardName(), getThreadId()));
                 return true;
             } else if (itemId == R.id.find_menu) {
                 showFindView();

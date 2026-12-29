@@ -70,6 +70,7 @@ import com.emogoth.android.phone.mimi.interfaces.TabInterface;
 import com.emogoth.android.phone.mimi.site.BoardName;
 import com.emogoth.android.phone.mimi.dialog.SiteCheckPrompt;
 import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.util.BrowserNavigator;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.FourChanUtil;
 import com.emogoth.android.phone.mimi.util.LayoutType;
@@ -906,6 +907,12 @@ public class PostItemsListFragment extends MimiFragmentBase implements
 
             case R.id.refresh_menu:
                 refreshBoard(true);
+                break;
+
+            case R.id.open_in_browser_menu:
+                if (getActivity() != null && !TextUtils.isEmpty(boardName)) {
+                    BrowserNavigator.openPage(getActivity(), Sites.of(boardName).boardUrl(boardName));
+                }
                 break;
 
             case R.id.catalog_menu:

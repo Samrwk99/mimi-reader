@@ -8,6 +8,7 @@ import android.webkit.WebResourceResponse
 import com.emogoth.android.phone.mimi.site.engine.Draft
 import com.emogoth.android.phone.mimi.site.engine.mimeType
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -16,12 +17,19 @@ import java.util.UUID
  * A post that has to be sent from the site's own page, because only that page can show what the
  * site asks for. Everything written in the app is filled in there, attachments included.
  */
-class SiteForm(private val draft: Draft, private val siteId: String) {
+class SiteForm(private val draft: Draft, val siteId: String) {
     // Only the page the form is filled in on is told where the attachments are.
     private val folder = "mimi-" + UUID.randomUUID()
 
     /** What the site made of the post: the thread and the post itself. */
     class Posted(val thread: Long, val post: Long)
+
+    /**
+     * [tried] is null until something was sent, and false again once the site refused it. [unclear]
+     * is what the site said when that shows neither.
+     */
+    class State(val ready: String? = null, val filled: Boolean = false, val noFiles: Boolean = false, val tried: Boolean? = null,
+                val posted: Posted? = null, val refused: String? = null, val unclear: String? = null)
 
     /** The user's text goes to the site it was written for, and nowhere else. */
     fun belongsOn(page: Uri): Boolean {
@@ -33,7 +41,7 @@ class SiteForm(private val draft: Draft, private val siteId: String) {
 
     internal fun script(source: String): String = source.replace("MIMI_DRAFT", Gson().toJson(mapOf(
             "thread" to draft.threadId, "name" to draft.name, "email" to draft.email, "subject" to draft.subject,
-            "comment" to draft.comment, "password" to draft.password, "spoiler" to draft.spoiler,
+            "comment" to draft.comment, "password" to draft.password, "spoiler" to draft.spoiler, "flag" to draft.flag,
             "files" to draft.files.mapIndexed { index, file ->
                 mapOf("address" to "/$folder/$index", "name" to file.name, "type" to mimeType(file.name))
             })))
@@ -53,9 +61,22 @@ class SiteForm(private val draft: Draft, private val siteId: String) {
     companion object {
         private const val SCRIPT = "site_form.js"
         private const val LOCAL = "127.0.0.1"
-        const val POSTED = "window.mimiPosted || ''"
 
-        fun read(answer: String?): Posted? {
+        /** Asks the page how the form is doing. [state] reads the answer. */
+        const val STATE = "JSON.stringify({ready: window.mimiReady, filled: window.mimiFilled, noFiles: window.mimiNoFiles, " +
+                "tried: window.mimiTried, posted: window.mimiPosted, refused: window.mimiRefused, unclear: window.mimiUnclear})"
+
+        /** The page's answer is a string of JSON, inside JSON. */
+        fun state(answer: String?): State = if (answer == null) State() else try {
+            val said = JsonParser.parseString(JsonParser.parseString(answer).asString).asJsonObject
+            fun text(name: String) = said.get(name)?.takeIf { it.isJsonPrimitive }?.asString
+            State(text("ready"), text("filled") == "true", text("noFiles") == "true", text("tried")?.toBoolean(),
+                    read(text("posted")), text("refused")?.trim()?.ifEmpty { null }, text("unclear")?.trim())
+        } catch (e: RuntimeException) {
+            State()
+        }
+
+        internal fun read(answer: String?): Posted? {
             val numbers = answer.orEmpty().trim('"').split('/').mapNotNull { it.toLongOrNull() }
             return if (numbers.size == 2 && numbers[1] > 0) Posted(numbers[0], numbers[1]) else null
         }
@@ -71,13 +92,14 @@ class SiteForm(private val draft: Draft, private val siteId: String) {
             putString("password", draft.password)
             putStringArrayList("files", ArrayList(draft.files.map { it.path }))
             putBoolean("spoiler", draft.spoiler)
+            putString("flag", draft.flag)
         }
 
         fun fromBundle(bundle: Bundle, siteId: String): SiteForm {
             fun text(key: String) = bundle.getString(key).orEmpty()
             return SiteForm(Draft(text("board"), bundle.getLong("thread"), text("name"), text("email"), text("subject"),
                     text("comment"), text("password"), bundle.getStringArrayList("files").orEmpty().map(::File),
-                    bundle.getBoolean("spoiler")), siteId)
+                    bundle.getBoolean("spoiler"), text("flag")), siteId)
         }
     }
 }

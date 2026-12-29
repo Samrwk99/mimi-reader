@@ -240,6 +240,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                            val hasSpoiler: Boolean, val maxPassword: Int)
 
     override fun captcha(board: String, threadId: Long): Captcha {
+        if (wantsOwnPage || config.id in OWN_PAGE_ONLY) return Captcha.Page(formUrl(board, threadId), ownFormOnly = true)
         val url = if (threadId > 0) threadUrl(board, threadId) else http.url(board, "index.html").toString()
         val page = http.page(url.toHttpUrl())
         val element = page.selectFirst("form[name=post]") ?: page.selectFirst("form[action*=post.php]")
@@ -399,6 +400,8 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     companion object {
         const val EIGHT_KUN = "8kun.top"
         const val EIGHT_KUN_FILES = "https://nerv.8kun.top"
+        // Checks that a person used the form on its page.
+        private val OWN_PAGE_ONLY = setOf("soyjak.st", "soyjak.party")
         const val KISSU = "original.kissu.moe"
         private val KISSU_BOARDS = mapOf("qa" to "Questions & Answers", "jp" to "2D/Random", "maho" to "Computer Tech",
                 "poll" to "Polling & Honesty", "b" to "Site Meta", "f" to "Files/Flash", "ec" to "Ecchi")

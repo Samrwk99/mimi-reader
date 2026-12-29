@@ -19,7 +19,8 @@ class Draft(
         val comment: String,
         val password: String,
         val files: List<File> = emptyList(),
-        val spoiler: Boolean = false)
+        val spoiler: Boolean = false,
+        val flag: String = "")
 
 /** What a site asks for before it accepts a post. The user always answers it. */
 sealed class Captcha {
@@ -35,7 +36,7 @@ sealed class Captcha {
     class Widget(val provider: Provider, val siteKey: String, val pageUrl: String) : Captcha()
 
     /** Anything the app can't show itself: the post has to be sent from the site's own page. */
-    class Page(val url: String) : Captcha()
+    class Page(val url: String, val ownFormOnly: Boolean = false) : Captcha()
 
     enum class Provider(val field: String) {
         HCAPTCHA("h-captcha-response"), RECAPTCHA("g-recaptcha-response"), TURNSTILE("cf-turnstile-response")
@@ -50,6 +51,15 @@ open class PostRefusedException(message: String, val page: String? = null) : IOE
 
 /** Nothing was posted, because the site wants a captcha first, or another one. */
 class CaptchaWantedException(message: String) : PostRefusedException(message)
+
+/** As in "Integrity payload missing. Is JavaScript enabled?" */
+internal val WANTS_OWN_PAGE = Regex("integrity (?:payload|token|check)|enable javascript|javascript (?:is )?(?:enabled|disabled|required)", RegexOption.IGNORE_CASE)
+
+/**
+ * Nothing was posted, because the user has to do it on the site's own page. [ownFormOnly] when the
+ * site checks that a person used its form, which nothing sent by the app itself can pass.
+ */
+class SitePageNeededException(val ownFormOnly: Boolean) : PostRefusedException("The site only takes this post from its own page.")
 
 /** The site answered, but not in a way that shows whether the post went through. [said] is what it did say. */
 class PostUnconfirmedException(said: String = "") : IOException(
@@ -116,11 +126,19 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
         return null
     }
 
+    /** Some sites only take posts that their page's own scripts had a part in, and say so when they get another. */
+    @Volatile
+    protected var wantsOwnPage = false
+
     protected fun captchaDemanded(board: String): Boolean = synchronized(demanded) { board in demanded }
 
     /** Turns a site's message into an error, and remembers when it was about a missing captcha. */
     protected fun refused(board: String, message: String?, page: String? = null): PostRefusedException {
         val text = plain(message).ifEmpty { "The site refused the post" }
+        if (WANTS_OWN_PAGE.containsMatchIn(text)) {
+            wantsOwnPage = true
+            return SitePageNeededException(ownFormOnly = true)
+        }
         if (text.contains("captcha", ignoreCase = true) || text.contains("verification", ignoreCase = true)) {
             synchronized(demanded) { demanded.add(board) }
         }

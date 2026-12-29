@@ -100,6 +100,8 @@ class AddedSite(config: SiteConfig, private val onConfigChanged: (SiteConfig) ->
     /** Every site reports differently, so this opens the post on the site itself. */
     override fun reportUrl(boardName: String, threadId: Long, postId: Long): String = postUrl(boardName, threadId, postId)
 
+    override fun boardUrl(boardName: String): String = formUrl(boardName, 0)
+
     /** The page with the site's own reply form. */
     fun formUrl(boardName: String, threadId: Long): String = addresses.formUrl(BoardName.path(boardName), threadId)
 

@@ -36,7 +36,7 @@ import com.emogoth.android.phone.mimi.util.SystemBarInsets
 import com.emogoth.android.phone.mimi.view.MimiWebView
 
 /**
- * A page of an added site, in the app. Used to pass the site's browser check, and as a way to post
+ * A page of a site, in the app. Used to pass the site's browser check, and as a way to post
  * when the app can't show what the site asks for. The page gets no access to the app: the only
  * thing that comes back is the cookies the site itself set.
  */
@@ -44,6 +44,7 @@ class SiteWindowActivity : AppCompatActivity() {
     private var webView: WebView? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var sawCloudflare = false
+    private var tried = false
     private val siteId by lazy { intent.getStringExtra(EXTRA_SITE).orEmpty() }
     private val isCheck by lazy { intent.getBooleanExtra(EXTRA_IS_CHECK, false) }
     private val form by lazy { intent.getBundleExtra(EXTRA_FORM)?.let { SiteForm.fromBundle(it, siteId) } }
@@ -82,6 +83,8 @@ class SiteWindowActivity : AppCompatActivity() {
                 })
 
         onBackPressedDispatcher.addCallback(this, goBackInPage)
+        tried = savedInstanceState?.getBoolean(EXTRA_TRIED) ?: false
+        if (tried) setResult(Activity.RESULT_CANCELED, Intent().putExtra(EXTRA_TRIED, true))
         val address = intent.getStringExtra(EXTRA_URL)
         if (address == null || !isWebAddress(Uri.parse(address))) {
             finish()
@@ -174,9 +177,16 @@ class SiteWindowActivity : AppCompatActivity() {
     /** The page notes when the site says the post went through. */
     private fun finishIfPosted() {
         val view = webView ?: return
-        view.evaluateJavascript(SiteForm.POSTED) { answer ->
-            val posted = SiteForm.read(answer)
-            if (posted == null || isFinishing || isDestroyed) return@evaluateJavascript
+        view.evaluateJavascript(SiteForm.STATE) { answer ->
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val state = SiteForm.state(answer)
+            if (state.noFiles) findViewById<TextView>(R.id.site_window_message).setText(R.string.site_form_no_files)
+            if (state.tried != null && state.tried != tried) {
+                tried = state.tried
+                // However the page is closed, the reply form has to know that this may have been posted.
+                setResult(Activity.RESULT_CANCELED, Intent().putExtra(EXTRA_TRIED, tried))
+            }
+            val posted = state.posted ?: return@evaluateJavascript
             CookieManager.getInstance().flush()
             SiteChecks.passed(siteId)
             setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_THREAD, posted.thread).putExtra(EXTRA_POST, posted.post))
@@ -188,7 +198,7 @@ class SiteWindowActivity : AppCompatActivity() {
     private fun done() {
         CookieManager.getInstance().flush()
         SiteChecks.passed(siteId)
-        setResult(Activity.RESULT_OK)
+        setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_TRIED, tried))
         finish()
     }
 
@@ -210,6 +220,7 @@ class SiteWindowActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView?.saveState(outState)
+        outState.putBoolean(EXTRA_TRIED, tried)
     }
 
     override fun onResume() {
@@ -245,6 +256,9 @@ class SiteWindowActivity : AppCompatActivity() {
         /** With the result, when the form was sent from the site's page. */
         const val EXTRA_THREAD = "site_window_thread"
         const val EXTRA_POST = "site_window_post"
+
+        /** With the result, when the form was sent but the site didn't say what became of it. */
+        const val EXTRA_TRIED = "site_window_tried"
         private const val PAGE_KIND = "!document.contentType ? '' : document.contentType.indexOf('html') < 0 ? 'data' : " +
                 "window._cf_chl_opt || /just a moment/i.test(document.title) || !document.body ? 'check' : " +
                 "document.links.length >= 8 ? 'site' : 'page'"

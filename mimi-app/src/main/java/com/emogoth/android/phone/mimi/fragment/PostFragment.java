@@ -74,6 +74,7 @@ import com.emogoth.android.phone.mimi.db.PostOptionTableConnection;
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection;
 import com.emogoth.android.phone.mimi.dialog.CaptchaDialog;
 import com.emogoth.android.phone.mimi.dialog.SiteCaptchaDialog;
+import com.emogoth.android.phone.mimi.dialog.SitePostDialog;
 import com.emogoth.android.phone.mimi.site.AddedSite;
 import com.emogoth.android.phone.mimi.site.BoardName;
 import com.emogoth.android.phone.mimi.site.Site;
@@ -88,6 +89,10 @@ import com.emogoth.android.phone.mimi.site.engine.EngineType;
 import com.emogoth.android.phone.mimi.site.engine.PostRefusedException;
 import com.bumptech.glide.Glide;
 import com.emogoth.android.phone.mimi.site.engine.SiteEngine;
+import com.emogoth.android.phone.mimi.site.engine.SitePageNeededException;
+import com.emogoth.android.phone.mimi.util.MimiPrefs;
+import com.emogoth.android.phone.mimi.util.QuietPost;
+import com.emogoth.android.phone.mimi.util.SiteForm;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
 import com.emogoth.android.phone.mimi.util.KeyboardSpace;
@@ -163,16 +168,10 @@ public class PostFragment extends BottomSheetDialogFragment {
     // The form can also be sent from the site's own page, which says what became of it.
     private final ActivityResultLauncher<Intent> siteForm = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
-                if (submission == null || openSitePage == null) return;
-                final Intent posted = result.getData();
-                final long post = posted == null ? 0 : posted.getLongExtra(SiteWindowActivity.EXTRA_POST, 0);
-                if (post <= 0) {
-                    showPostError(getString(R.string.site_page_closed));
-                    return;
-                }
-                openSitePage.setVisibility(View.GONE);
-                final long thread = this.isNewPost ? posted.getLongExtra(SiteWindowActivity.EXTRA_THREAD, post) : threadId;
-                submission.submit(Single.just(new PostingProtocol.Receipt(thread, post)));
+                final Intent page = result.getData();
+                onSitePageClosed(page == null ? 0 : page.getLongExtra(SiteWindowActivity.EXTRA_THREAD, 0),
+                        page == null ? 0 : page.getLongExtra(SiteWindowActivity.EXTRA_POST, 0),
+                        page != null && page.getBooleanExtra(SiteWindowActivity.EXTRA_TRIED, false));
             });
     private Disposable siteQuestion;
     private ImageView attachedImage;
@@ -187,6 +186,7 @@ public class PostFragment extends BottomSheetDialogFragment {
 
     /** Tells that the text is worth keeping even when the user closes the form without typing. */
     static final String EXTRA_TEXT_TOUCHED = "post_text_touched";
+    private static final String FOUR_CHAN = "4chan.org";
     // Until the user changes it, the text is only what "Reply" put there.
     private boolean textTouched = false;
     private View sendButton;
@@ -220,6 +220,12 @@ public class PostFragment extends BottomSheetDialogFragment {
                         result.getString("challenge"), result.getString("response"), result.getLong("expiresAt"));
                 startPostCall();
             } catch (Exception error) { showPostError(getString(R.string.captcha_not_ready)); }
+        });
+        getChildFragmentManager().setFragmentResultListener(SitePostDialog.RESULT, this, (key, result) -> {
+            getChildFragmentManager().clearFragmentResult(SitePostDialog.RESULT);
+            if (result.getBoolean(SitePostDialog.RESULT_FULL_PAGE)) openFormPage();
+            else onSitePageClosed(result.getLong(SitePostDialog.RESULT_THREAD), result.getLong(SitePostDialog.RESULT_POST),
+                    result.getBoolean(SitePostDialog.RESULT_TRIED));
         });
         getChildFragmentManager().setFragmentResultListener(SiteCaptchaDialog.RESULT, this, (key, result) -> {
             getChildFragmentManager().clearFragmentResult(SiteCaptchaDialog.RESULT);
@@ -435,6 +441,11 @@ public class PostFragment extends BottomSheetDialogFragment {
         }
         postError = view.findViewById(R.id.post_error);
         openSitePage = view.findViewById(R.id.open_site_page);
+        if (MimiPrefs.alwaysOfferSitePage(requireContext())) {
+            final View openFormPage = view.findViewById(R.id.open_form_page);
+            openFormPage.setVisibility(View.VISIBLE);
+            openFormPage.setOnClickListener(v -> openFormPage());
+        }
         submission = new ViewModelProvider(this).get(PostSubmissionViewModel.class);
         if (savedInstanceState != null && savedInstanceState.getBoolean("post_sending")
                 && !submission.isSending() && submission.getState().getValue().receipt == null) {
@@ -454,6 +465,15 @@ public class PostFragment extends BottomSheetDialogFragment {
                     showPostError(wanted);
                     if (postListener != null) postListener.onError(state.error);
                     view.post(() -> askSite(wanted));
+                    return;
+                }
+                if (state.error instanceof SitePageNeededException) {
+                    if (postListener != null) postListener.onError(state.error);
+                    final boolean ownFormOnly = ((SitePageNeededException) state.error).getOwnFormOnly();
+                    view.post(() -> {
+                        if (!isAdded() || addedSite() == null) return;
+                        if (ownFormOnly) showSitePanel(); else showSitePage();
+                    });
                     return;
                 }
                 showPostError(getString(R.string.post_attempt_failed, state.error.getLocalizedMessage()));
@@ -1086,9 +1106,14 @@ public class PostFragment extends BottomSheetDialogFragment {
         }
         postError.setVisibility(View.GONE);
         if (captcha instanceof Captcha.Page) {
-            showPostError(getString(R.string.site_page_needed));
-            offerSitePage(null);
-            openSitePage.performClick();
+            final AddedSite site = addedSite();
+            if (site != null && (((Captcha.Page) captcha).getOwnFormOnly() || QuietPost.takesOwnFormOnly(site.getId()))) {
+                showSitePanel();
+            } else if (refusal == null && site != null && canSendQuietly(site)) {
+                sendQuietly(site);
+            } else {
+                showSitePage();
+            }
             return;
         }
         final SiteCaptchaDialog dialog = SiteCaptchaDialog.create(captcha, refusal);
@@ -1101,6 +1126,71 @@ public class PostFragment extends BottomSheetDialogFragment {
         } else {
             dialog.show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
         }
+    }
+
+    /** The page of a vichan site may turn out to ask for nothing, so that is tried first, unless it already did ask. */
+    private static boolean canSendQuietly(AddedSite site) {
+        return site.getConfig().getEngine() == EngineType.VICHAN && !QuietPost.wasTurnedDown(site.getId());
+    }
+
+    /** Sends the site's own form without showing it. When the site does ask for something, the user gets to see it. */
+    private void sendQuietly(AddedSite site) {
+        if (submission == null || submission.isSending()) return;
+        saveFormData();
+        final List<File> files = attachedFiles();
+        final String page = site.formUrl(boardName, isNewPost ? 0 : threadId);
+        final SiteForm form = new SiteForm(draft(files), site.getId());
+        showPostError(getString(R.string.site_sending_page));
+        final ViewGroup screen = requireActivity().findViewById(android.R.id.content);
+        submission.submit(Single.fromCallable(() -> new QuietPost(form, page, screen).send()));
+        if (postListener != null) postListener.onStartPost();
+    }
+
+    /** The site's own form in a small window. The user's tap on its button is what the site wants to see. */
+    private void showSitePanel() {
+        final AddedSite site = addedSite();
+        if (site == null || !isAdded() || getChildFragmentManager().findFragmentByTag(CAPTCHA_DIALOG_TAG) != null) return;
+        if (getChildFragmentManager().isStateSaved()) {
+            showPostError(getString(R.string.site_send_again));
+            return;
+        }
+        saveFormData();
+        postError.setVisibility(View.GONE);
+        SitePostDialog.create(site.getId(), site.formUrl(boardName, isNewPost ? 0 : threadId), draft(attachedFiles()))
+                .show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
+    }
+
+    /** Back from the site's own form. Without a number the site may still have taken the post, if it was sent. */
+    private void onSitePageClosed(long thread, long post, boolean tried) {
+        if (submission == null || openSitePage == null || !isAdded()) return;
+        if (post > 0) {
+            openSitePage.setVisibility(View.GONE);
+            submission.submit(Single.just(new PostingProtocol.Receipt(isNewPost ? (thread > 0 ? thread : post) : threadId, post)));
+            return;
+        }
+        showPostError(getString(R.string.site_page_closed));
+        if (!tried) return;
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.site_posted_question)
+                .setMessage(R.string.site_posted_question_text)
+                .setPositiveButton(R.string.yes, (dialog, which) -> finishWithoutNumber())
+                .setNegativeButton(R.string.no, null)
+                .show();
+    }
+
+    /** The user saw the post go through, but its number isn't known. */
+    private void finishWithoutNumber() {
+        if (!isAdded()) return;
+        cleanUpTempImage();
+        clearForm();
+        if (postListener != null) postListener.onSuccess("");
+        dismissAllowingStateLoss();
+    }
+
+    private void showSitePage() {
+        showPostError(getString(R.string.site_page_needed));
+        offerSitePage(null);
+        openSitePage.performClick();
     }
 
     private void sendToSite(@Nullable CaptchaAnswer answer) {
@@ -1123,7 +1213,7 @@ public class PostFragment extends BottomSheetDialogFragment {
 
     private Draft draft(List<File> files) {
         return new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
-                orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null);
+                orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null, orEmpty(selectedFlag));
     }
 
     private static String orEmpty(String text) {
@@ -1139,7 +1229,9 @@ public class PostFragment extends BottomSheetDialogFragment {
         final String page = check != null ? check.getUrl()
                 : refusedPage != null ? refusedPage : site.formUrl(boardName, isNewPost ? 0 : threadId);
         openSitePage.setText(check != null || refusedPage != null ? R.string.site_check_open : R.string.site_open_page);
-        openSitePage.setVisibility(View.VISIBLE);
+        // One button for the form is enough.
+        final boolean isForm = check == null && refusedPage == null;
+        openSitePage.setVisibility(isForm && MimiPrefs.alwaysOfferSitePage(requireContext()) ? View.GONE : View.VISIBLE);
         openSitePage.setOnClickListener(view -> openSitePage(site, page, check != null, check != null || refusedPage != null));
     }
 
@@ -1150,12 +1242,28 @@ public class PostFragment extends BottomSheetDialogFragment {
             siteCheck.launch(SiteWindowActivity.intent(requireContext(), site.getId(), page, closesItself));
             return;
         }
+        openForm(site.getId(), page);
+    }
+
+    /** The thread or board on the site itself, with everything filled in so far. */
+    private void openFormPage() {
+        if (submission == null || submission.isSending() || !isAdded()) return;
+        final AddedSite site = addedSite();
+        final long thread = isNewPost ? 0 : threadId;
+        if (site != null) openForm(site.getId(), site.formUrl(boardName, thread));
+        else openForm(FOUR_CHAN, PostingProtocol.browserUrl(BoardName.path(boardName), thread));
+    }
+
+    private void openForm(String siteId, String page) {
+        saveFormData();
+        // Whatever happens on the page, the text has to be there afterwards.
+        if (!TextUtils.isEmpty(comment)) textTouched = true;
         if (!TextUtils.isEmpty(comment)) {
             final android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
                     requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("post", comment));
         }
-        siteForm.launch(SiteWindowActivity.formIntent(requireContext(), site.getId(), page, draft(attachedFiles())));
+        siteForm.launch(SiteWindowActivity.formIntent(requireContext(), siteId, page, draft(attachedFiles())));
     }
 
     /** The line in the form is easy to miss, so what an added site says is also shown on its own. */

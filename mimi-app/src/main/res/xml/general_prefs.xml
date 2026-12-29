@@ -64,6 +64,13 @@
             app:iconSpaceReserved="false"
             app:key="@string/enable_image_spoilers_pref"
             app:title="@string/enable_image_spoilers_title" />
+
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="@string/always_offer_site_page_pref"
+            app:summary="@string/always_offer_site_page_summary"
+            app:title="@string/always_offer_site_page_title" />
     </PreferenceCategory>
 
 </PreferenceScreen>

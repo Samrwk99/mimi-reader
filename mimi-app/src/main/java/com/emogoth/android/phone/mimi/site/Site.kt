@@ -38,6 +38,8 @@ abstract class Site {
 
     abstract fun threadUrl(boardName: String, threadId: Long): String
 
+    abstract fun boardUrl(boardName: String): String
+
     abstract fun postUrl(boardName: String, threadId: Long, postId: Long): String
 
     abstract fun reportUrl(boardName: String, threadId: Long, postId: Long): String

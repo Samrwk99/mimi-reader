@@ -170,6 +170,24 @@ class LiveFindingsTest {
     }
 
     @Test
+    fun aSiteMayOnlyTakePostsFromItsOwnPage() {
+        site.html("/b/index.html", "<form name=\"post\" action=\"/post.php\"><textarea name=\"body\"></textarea></form>")
+        val engine = vichan
+        assertEquals(Captcha.None, engine.captcha("b", 0))
+        site.json("/post.php", """{"error":"Integrity payload missing. Is JavaScript enabled?"}""")
+        val error = try { engine.post(Draft("b", 0, "", "", "", "hi", "password123"), null); null } catch (e: PostRefusedException) { e }
+        assertTrue("$error", error is SitePageNeededException)
+        assertTrue((error as SitePageNeededException).ownFormOnly)
+        // From then on it isn't tried without the page.
+        assertTrue((engine.captcha("b", 0) as Captcha.Page).ownFormOnly)
+        for (other in listOf("Flood detected", "Your file failed the size test", "No JavaScript talk here")) {
+            assertEquals(false, WANTS_OWN_PAGE.containsMatchIn(other))
+        }
+        val soyjak = VichanEngine(SiteConfig("soyjak.st", EngineType.VICHAN, "https://soyjak.st"), site.http())
+        assertTrue((soyjak.captcha("tech", 5) as Captcha.Page).url.endsWith("/tech/res/5.html"))
+    }
+
+    @Test
     fun aSiteWithoutThreadsIsStillRecognised() {
         assertEquals(EngineType.VICHAN, SiteDetector.engineOf(com.google.gson.JsonParser.parseString("[{\"page\":0}]")))
     }
