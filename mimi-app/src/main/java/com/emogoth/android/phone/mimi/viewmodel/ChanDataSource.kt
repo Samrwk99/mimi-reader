@@ -2,6 +2,7 @@ package com.emogoth.android.phone.mimi.viewmodel
 
 import android.util.Log
 import com.emogoth.android.phone.mimi.app.MimiApplication
+import com.emogoth.android.phone.mimi.async.PreparedPosts
 import com.emogoth.android.phone.mimi.async.ProcessThreadTask
 import com.emogoth.android.phone.mimi.db.ArchivedPostTableConnection
 import com.emogoth.android.phone.mimi.db.CatalogTableConnection
@@ -23,6 +24,7 @@ import io.reactivex.Single
 import io.reactivex.rxkotlin.combineLatest
 import io.reactivex.rxkotlin.zipWith
 import java.util.*
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.collections.ArrayList
 
 open class ChanDataSource {
@@ -33,7 +35,11 @@ open class ChanDataSource {
 
     private val TAG = ChanDataSource::class.java.simpleName
 
-    var userPosts = ArrayList<Long>()
+    /** Read by the screen while a background thread may be filling it. */
+    val userPosts: MutableList<Long> = CopyOnWriteArrayList()
+
+    // Colouring and linking a comment is slow, and a refresh brings mostly posts that were done before.
+    private val prepared = PreparedPosts()
     // 4chan's is kept, because building it takes a moment. The other sites keep their own.
     private val fourChan: ChanConnector by lazy { Sites.FOURCHAN.connector(HttpClientFactory.getInstance().client) }
 
@@ -47,20 +53,12 @@ open class ChanDataSource {
 
     fun watchThread(boardName: String, threadId: Long): Flowable<ChanThread> {
         return PostTableConnection.watchThread(boardName, threadId)
-                // Room re-sends this list when any thread is saved. Rows get new ids when a thread is
-                // replaced, so equal ids mean nothing changed and parsing it all again is wasted work.
-                .distinctUntilChanged { old, new ->
-                    old.size == new.size && old.indices.all { old[it].id == new[it].id }
-                }
                 .flatMap { Flowable.just(PostTableConnection.convertDbPostsToChanThread(boardName, threadId, it)) }
                 .flatMap { chanThread ->
                     UserPostTableConnection.fetchPosts(chanThread.boardName, chanThread.threadId)
                             .flatMap { userPostList ->
                                 Log.d(TAG, "user posts size: ${userPostList.size}")
-                                val postIds = UserPostTableConnection.postIdList(userPostList)
-                                userPosts.clear()
-                                userPosts.addAll(postIds)
-                                Single.just(ProcessThreadTask.processThread(chanThread.posts, postIds, boardName, threadId))
+                                Single.just(prepare(chanThread, UserPostTableConnection.postIdList(userPostList)))
                             }
                             .toFlowable()
 
@@ -70,6 +68,18 @@ open class ChanDataSource {
                     Flowable.just(withArchiveLinks(boardName, threadId, data.first, data.second))
                 }
     }
+
+    private fun prepare(thread: ChanThread, postIds: List<Long>): ChanThread {
+        if (userPosts != postIds) {
+            userPosts.clear()
+            userPosts.addAll(postIds)
+        }
+        return ProcessThreadTask.processThread(thread.posts, postIds, thread.boardName, thread.threadId, prepared)
+    }
+
+    /** Makes a downloaded thread ready to show. Reads storage, so never on the main thread. */
+    fun prepare(thread: ChanThread): ChanThread = prepare(thread,
+            UserPostTableConnection.postIdList(UserPostTableConnection.fetchPosts(thread.boardName, thread.threadId).blockingGet()))
 
     /** Uses the archive's links for the files of a thread that has gone from the site. */
     protected fun withArchiveLinks(boardName: String, threadId: Long, savedThread: ChanThread, archivedPosts: List<ArchivedPost>): ChanThread {
@@ -93,14 +103,19 @@ open class ChanDataSource {
 
     /**
      * While "Save History" is off only threads that are already saved are saved again. [opened] is
-     * for the thread screen, which saves the thread for as long as it is open.
+     * for the thread screen, which saves the thread for as long as it is open. [onLoaded] gets a thread
+     * that arrived from its site before it is saved, because saving can take longer than loading.
      */
     @JvmOverloads
-    fun fetchThread(boardName: String, threadId: Long, size: Int = 0, opened: Boolean = false): Single<ChanThread> {
+    fun fetchThread(boardName: String, threadId: Long, size: Int = 0, opened: Boolean = false,
+                    onLoaded: ((ChanThread) -> Unit)? = null): Single<ChanThread> {
         return request(boardName) { it.fetchThread(boardName, threadId, ChanConnector.CACHE_DEFAULT) }
                 .onErrorResumeNext { throwable: Throwable -> fetchArchivesOrError(boardName, threadId, throwable).first(ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), throwable)) }
                 .flatMap { chanThread ->
-                    shouldSave(boardName, threadId, opened).flatMap { save ->
+                    if (onLoaded != null && chanThread !is ErrorChanThread && chanThread !is ArchivedChanThread && chanThread.posts.isNotEmpty()) {
+                        onLoaded(chanThread)
+                    }
+                    val saving = shouldSave(boardName, threadId, opened).flatMap { save ->
                         when {
                             save -> cacheFetchedThread(boardName, threadId, size, chanThread)
                             chanThread is ArchivedChanThread ->
@@ -108,7 +123,15 @@ open class ChanDataSource {
                             else -> Single.just(chanThread)
                         }
                     }
+                    if (opened) finishAnyway(saving) else saving
                 }
+    }
+
+    /** Opening a picture right away leaves the screen, but the viewer needs the saved thread. */
+    private fun finishAnyway(saving: Single<ChanThread>): Single<ChanThread> {
+        val shared = saving.cache()
+        val finishing = shared.subscribe({}, { Log.e(TAG, "Could not save the thread", it) })
+        return shared
     }
 
     private fun shouldSave(boardName: String, threadId: Long, opened: Boolean): Single<Boolean> {

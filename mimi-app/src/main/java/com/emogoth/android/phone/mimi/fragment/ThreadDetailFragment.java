@@ -389,7 +389,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 .subscribe();
 
         fetchPending = true;
-        if (isResumed()) {
+        if (OpenThreads.takeJustOpened(boardName, threadId) || isResumed()) {
             fetchIfPending();
         }
     }

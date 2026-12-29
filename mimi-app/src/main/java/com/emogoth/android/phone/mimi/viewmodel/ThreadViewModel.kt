@@ -9,6 +9,7 @@ import com.mimireader.chanlib.models.ChanThread
 import io.reactivex.Flowable
 import io.reactivex.Single
 import io.reactivex.functions.BiFunction
+import io.reactivex.processors.PublishProcessor
 import java.util.*
 
 class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
@@ -24,11 +25,14 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
     @Volatile
     var historyLoaded = false
         private set
-    var userPosts = dataSource.userPosts
+    val userPosts = dataSource.userPosts
+
+    // A thread on its way from the site to storage. The screen doesn't wait for it to be saved.
+    private val arrived = PublishProcessor.create<ChanThread>().toSerialized()
 
     fun watchThread(): Flowable<ChanThread> {
         return Flowable.combineLatest(
-                dataSource.watchThread(boardName, threadId),
+                Flowable.merge(dataSource.watchThread(boardName, threadId), arrived.onBackpressureLatest()),
                 HistoryTableConnection.observeThread(boardName, threadId)
                         .startWith(History()),
                 BiFunction<ChanThread, History, ChanThread> { updatedThread, history ->
@@ -50,7 +54,7 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
 
     fun fetchThread(force: Boolean = true): Single<ChanThread> {
         val size = if (force) 0 else thread.posts.size
-        return dataSource.fetchThread(boardName, threadId, size, opened = true)
+        return dataSource.fetchThread(boardName, threadId, size, opened = true) { arrived.onNext(dataSource.prepare(it)) }
                 .flatMap { chanThread ->
                     // Only screens load threads through here, so this is when it was last opened.
                     HistoryTableConnection.setLastAccess(boardName, threadId)
@@ -60,6 +64,8 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
     }
 
     fun setLastReadPosition(pos: Int, visibleItems: Int): Single<Boolean> {
+        // The list starts at the top, and that must not replace a place that hasn't been read yet.
+        if (!historyLoaded) return Single.just(false)
         if (pos > this.lastReadPosition && pos > 0) {
             this.lastReadPosition = pos
             this.unread = thread.posts.size - pos - visibleItems

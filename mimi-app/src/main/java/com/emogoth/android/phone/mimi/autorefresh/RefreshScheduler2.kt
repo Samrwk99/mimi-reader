@@ -102,6 +102,9 @@ class RefreshScheduler2 private constructor() {
         private const val LOG_TAG = "RefreshScheduler(2)"
         private const val DISABLED_RECHECK_SECONDS = 10L
 
+        // A thread that never loads would otherwise be waited for as long as the app runs.
+        private const val LOADING_MINUTES = 2L
+
         const val REFRESH_WORKER_TAG = "refresh_worker_tag"
 
         val instance = RefreshScheduler2()
@@ -119,7 +122,7 @@ class RefreshScheduler2 private constructor() {
                             Single.just(true)
                         } else {
                             // Waits for the history row, which appears once the thread has loaded.
-                            HistoryTableConnection.fetchPost(boardName, threadId).flatMap { history ->
+                            HistoryTableConnection.fetchPost(boardName, threadId).timeout(LOADING_MINUTES, TimeUnit.MINUTES).flatMap { history ->
                                 val historyId = history.id
                                 if (historyId == null) {
                                     Single.just(false)

@@ -37,14 +37,4 @@ class OtherSiteFilesTest {
         assertFalse(Utils.isPictureExtension(".zip"))
         assertFalse(Utils.isPlayableExtension(".zip"))
     }
-
-    @Test
-    fun spacesOutRequestsPerSite() {
-        val limiter = SiteRequestLimiter(500)
-        assertEquals(0L, limiter.delayMillis("a", 1000))
-        assertEquals(500L, limiter.delayMillis("a", 1000))
-        assertEquals(0L, limiter.delayMillis("b", 1000))
-        assertEquals(900L, limiter.delayMillis("a", 1100))
-        assertEquals(0L, limiter.delayMillis("a", 9000))
-    }
 }

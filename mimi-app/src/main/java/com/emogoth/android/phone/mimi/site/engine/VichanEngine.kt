@@ -5,6 +5,7 @@ import com.emogoth.android.phone.mimi.site.TextRules
 import com.google.gson.JsonObject
 import com.mimireader.chanlib.models.ChanBoard
 import com.mimireader.chanlib.models.ChanPost
+import io.reactivex.schedulers.Schedulers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -113,7 +114,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
             http.json(http.url(board, folder, "$threadId.json"))
         } catch (e: HttpException) {
             // Before the board page was read, the folder is only a guess.
-            learnFileAddresses(board)
+            readBoardPage(board)
             if (e.code() != 404) throw e
             if (config.threadFolder == folder) {
                 return pageInstead(e) { VichanPages.thread(http.page(threadUrl(board, threadId).toHttpUrl()), threadId) }
@@ -216,8 +217,15 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
     /**
      * The data feed never says where files are kept or which ending thumbnails have, and sites
      * differ and change both. The board's own page shows it, so look once each time the app runs.
+     * What was learned last time is nearly always still right, so then nobody has to wait for it.
      */
     private fun learnFileAddresses(board: String) {
+        if (learned) return
+        if (config.fileHost.isEmpty()) readBoardPage(board) else Schedulers.io().scheduleDirect { readBoardPage(board) }
+    }
+
+    @Synchronized
+    private fun readBoardPage(board: String) {
         if (learned) return
         learned = true
         try {

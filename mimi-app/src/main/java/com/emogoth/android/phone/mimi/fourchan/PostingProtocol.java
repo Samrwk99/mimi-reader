@@ -1,5 +1,7 @@
 package com.emogoth.android.phone.mimi.fourchan;
 
+import com.emogoth.android.phone.mimi.site.engine.PostRefusedException;
+import com.emogoth.android.phone.mimi.site.engine.PostUnconfirmedException;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -102,8 +104,10 @@ public final class PostingProtocol {
         String html;
         try (ResponseBody closeable = body) { html = closeable == null ? "" : closeable.string(); }
         String error = FourChanHtmlParser.parsePostError(html);
-        if (error != null) throw new IOException(error.substring(0, Math.min(1000, error.length())));
-        if (!response.isSuccessful()) throw new IOException("Posting failed (HTTP " + response.code() + "). Your draft is preserved.");
+        if (error != null) throw new PostRefusedException(error.substring(0, Math.min(1000, error.length())), null);
+        // A busy server can still have taken the post.
+        if (response.code() >= 500) throw new PostUnconfirmedException("Error " + response.code());
+        if (!response.isSuccessful()) throw new PostRefusedException("Posting failed (HTTP " + response.code() + ")", null);
         Matcher match = RECEIPT.matcher(html);
         if (match.find()) {
             try {
@@ -111,6 +115,6 @@ public final class PostingProtocol {
                 if (post > 0 && thread >= 0) return new Receipt(thread, post);
             } catch (NumberFormatException ignored) { }
         }
-        throw new IOException("The site did not confirm publication. Check the thread before retrying; your draft is preserved.");
+        throw new PostUnconfirmedException("");
     }
 }

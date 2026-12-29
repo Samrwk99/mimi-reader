@@ -164,6 +164,21 @@ class Post() : PostConverter {
     @ColumnInfo(name = CUSTOM_SPOILER)
     var customSpoiler: Int = 0
 
+    /** Everything except [id], which only says where the row is. */
+    fun hasSameContent(other: Post): Boolean =
+            threadId == other.threadId && boardName == other.boardName && postId == other.postId &&
+                    closed == other.closed && sticky == other.sticky && readableTime == other.readableTime &&
+                    author == other.author && comment == other.comment && subject == other.subject &&
+                    oldFilename == other.oldFilename && newFilename == other.newFilename && fileExt == other.fileExt &&
+                    fileWidth == other.fileWidth && fileHeight == other.fileHeight && thumbnailWidth == other.thumbnailWidth &&
+                    thumbnailHeight == other.thumbnailHeight && epoch == other.epoch && md5 == other.md5 &&
+                    fileSize == other.fileSize && resto == other.resto && bumplimit == other.bumplimit &&
+                    imagelimit == other.imagelimit && semanticUrl == other.semanticUrl && replyCount == other.replyCount &&
+                    imageCount == other.imageCount && omittedPosts == other.omittedPosts && omittedImages == other.omittedImages &&
+                    email == other.email && tripcode == other.tripcode && authorId == other.authorId &&
+                    capcode == other.capcode && country == other.country && countryName == other.countryName &&
+                    trollCountry == other.trollCountry && spoiler == other.spoiler && customSpoiler == other.customSpoiler
+
     override fun toPost(): ChanPost {
         val post = ChanPost()
         post.no = postId

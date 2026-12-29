@@ -53,8 +53,12 @@ public class HttpClientFactory {
     private static final int API_CONNECT_TIMEOUT_SECONDS = 20;
     private static final int API_READ_TIMEOUT_SECONDS = 30;
     private static final int API_CALL_TIMEOUT_SECONDS = 60;
-    private static final int DOWNLOAD_CONNECT_TIMEOUT_SECONDS = 30;
-    private static final int DOWNLOAD_IO_TIMEOUT_SECONDS = 90;
+    private static final int API_PING_SECONDS = 10;
+    private static final int POST_TIMEOUT_MINUTES = 5;
+    private static final int API_IDLE_CONNECTION_SECONDS = 90;
+    private static final int DOWNLOAD_CONNECT_TIMEOUT_SECONDS = 15;
+    // Without a single byte. A stalled file is tried again, and until then it holds up the rest.
+    private static final int DOWNLOAD_IO_TIMEOUT_SECONDS = 30;
     private static final int IMAGE_CONNECT_TIMEOUT_SECONDS = 10;
     private static final int IMAGE_IO_TIMEOUT_SECONDS = 20;
     // A file on screen should not sit at 0% for long before trying a fresh connection.
@@ -115,6 +119,7 @@ public class HttpClientFactory {
         cookiePersistor = new SharedPrefsCookiePersistor(MimiApplication.getInstance());
         PersistentCookieJar jar = new PersistentCookieJar(new SetCookieCache(), cookiePersistor);
 
+        final ConnectionPool apiConnections = new ConnectionPool(5, API_IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS);
         final OkHttpClient.Builder apiBuilder = commonBuilder(jar)
                 .cache(cache)
                 .connectTimeout(API_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -122,8 +127,12 @@ public class HttpClientFactory {
                 .writeTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .callTimeout(API_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .addNetworkInterceptor(apiRequestLimiter)
+                .connectionPool(apiConnections)
+                // Notices a connection that died while the app was idle, so it isn't used again.
+                .pingInterval(API_PING_SECONDS, TimeUnit.SECONDS)
                 .addInterceptor(siteRequestLimiter)
-                .addInterceptor(browserRoute);
+                .addInterceptor(browserRoute)
+                .addInterceptor(new SecondTry(apiConnections));
 
         final OkHttpClient.Builder downloadBuilder = commonBuilder(jar)
                 .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -172,6 +181,7 @@ public class HttpClientFactory {
     private OkHttpClient.Builder commonBuilder(PersistentCookieJar jar) {
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .cookieJar(new WebCookies(jar))
+                .dns(new AlternatingDns())
                 .connectionPool(new ConnectionPool(5, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS))
                 .retryOnConnectionFailure(false)
                 .addNetworkInterceptor(headerInterceptor())
@@ -273,6 +283,10 @@ public class HttpClientFactory {
             } catch (IllegalArgumentException ignored) { }
         }
         return base.newBuilder().followRedirects(false).followSslRedirects(false)
+                // A large picture takes a while on a slow connection, and cutting it off leaves it
+                // unclear whether the post arrived.
+                .callTimeout(POST_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+                .readTimeout(DOWNLOAD_IO_TIMEOUT_SECONDS * 2, TimeUnit.SECONDS)
                 .cookieJar(new okhttp3.CookieJar() {
                     @Override public void saveFromResponse(okhttp3.HttpUrl url, java.util.List<okhttp3.Cookie> cookies) { jar.saveFromResponse(url, cookies); }
                     @Override public java.util.List<okhttp3.Cookie> loadForRequest(okhttp3.HttpUrl url) {

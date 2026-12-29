@@ -39,10 +39,10 @@ import com.emogoth.android.phone.mimi.util.MimiPrefs;
 import com.emogoth.android.phone.mimi.util.MediaContract;
 import com.emogoth.android.phone.mimi.util.NotificationUtils;
 import com.emogoth.android.phone.mimi.viewmodel.ChanDataSource;
+import com.emogoth.android.phone.mimi.viewmodel.GalleryDataSource;
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel;
 import com.mimireader.chanlib.models.ChanPost;
 import com.mimireader.chanlib.models.ChanThread;
-import com.mimireader.chanlib.models.ErrorChanThread;
 
 import java.io.File;
 import java.io.IOException;
@@ -63,6 +63,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -92,6 +93,10 @@ public final class BatchDownloadWorker extends Worker {
     private static final int MAX_PARALLEL_DOWNLOADS = 4;
     // How many files may download ahead of the one being written to the folder.
     private static final int DOWNLOAD_LOOKAHEAD = MAX_PARALLEL_DOWNLOADS * 2;
+    // For all batches together, so that saving several threads at once doesn't clog the connection.
+    private static final Semaphore DOWNLOAD_SLOTS = new Semaphore(6, true);
+    // Android refuses a job with more than 10 KB of details. Bigger selections become several jobs.
+    static final int MAX_FILES_PER_JOB = 1000;
     private static final String BATCH_CACHE_DIR = "batch_downloads";
     static final long NO_FILE = -1L;
     private static final long QUICK_RETRY_DELAY_MILLIS = 2_000L;
@@ -125,6 +130,11 @@ public final class BatchDownloadWorker extends Worker {
                         long threadId,
                         @NonNull long[] postIds,
                         long initialDelayMillis) {
+        if (postIds.length > MAX_FILES_PER_JOB) {
+            enqueue(context, directoryUri, board, threadId,
+                    Arrays.copyOfRange(postIds, MAX_FILES_PER_JOB, postIds.length), initialDelayMillis);
+            postIds = Arrays.copyOf(postIds, MAX_FILES_PER_JOB);
+        }
         final OneTimeWorkRequest request = createWorkRequest(
                 directoryUri, board, threadId, postIds, initialDelayMillis);
         WorkManager.getInstance(context.getApplicationContext()).enqueueUniqueWork(
@@ -201,15 +211,8 @@ public final class BatchDownloadWorker extends Worker {
         NotificationUtils.ensureDownloadChannel(context);
         setForegroundAsync(createForegroundInfo(0, true));
 
-        final ChanThread thread;
-        try {
-            thread = new ChanDataSource().fetchThread(board, threadId, 0).blockingGet();
-        } catch (Throwable error) {
-            Log.e(LOG_TAG, "Could not load thread for batch download", error);
-            return retryOrFail(0, postIds.length);
-        }
-
-        if (thread == null || (thread instanceof ErrorChanThread && thread.getPosts().isEmpty())) {
+        final ChanThread thread = loadThread(board, threadId);
+        if (thread.getPosts().isEmpty()) {
             Log.e(LOG_TAG, "No post data available for batch download");
             return retryOrFail(0, postIds.length);
         }
@@ -374,6 +377,18 @@ public final class BatchDownloadWorker extends Worker {
         return failed == 0
                 ? Result.success(resultData(completed, 0))
                 : Result.failure(resultData(completed, failed));
+    }
+
+    /** The thread as it is now, or the saved copy when the site has removed it or can't be reached. */
+    private static ChanThread loadThread(String board, long threadId) {
+        try {
+            final ChanThread thread = new ChanDataSource().fetchThread(board, threadId, 0).blockingGet();
+            if (!thread.getPosts().isEmpty()) return thread;
+        } catch (RuntimeException error) {
+            Log.w(LOG_TAG, "Could not load the thread for a batch download, using the saved copy", error);
+        }
+        return new GalleryDataSource().savedThread(board, threadId)
+                .onErrorReturnItem(ChanThread.empty()).blockingGet();
     }
 
     @Override
@@ -565,6 +580,12 @@ public final class BatchDownloadWorker extends Worker {
                                           File localFile,
                                           long expectedLength,
                                           int totalFiles) {
+        try {
+            DOWNLOAD_SLOTS.acquire();
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return DownloadResult.SKIP;
+        }
         final String progressKey = localFile.getName();
         boolean success = false;
         try {
@@ -639,6 +660,7 @@ public final class BatchDownloadWorker extends Worker {
             Log.e(LOG_TAG, "Could not download " + url, error);
             return DownloadResult.SKIP;
         } finally {
+            DOWNLOAD_SLOTS.release();
             if (!success) {
                 // A finished file keeps counting as done until it is written to the folder.
                 inFlightProgress.remove(progressKey);

@@ -62,7 +62,7 @@ internal val WANTS_OWN_PAGE = Regex("integrity (?:payload|token|check)|enable ja
 class SitePageNeededException(val ownFormOnly: Boolean) : PostRefusedException("The site only takes this post from its own page.")
 
 /** The site answered, but not in a way that shows whether the post went through. [said] is what it did say. */
-class PostUnconfirmedException(said: String = "") : IOException(
+class PostUnconfirmedException(val said: String = "") : IOException(
         "The site did not confirm the post. Check the thread before trying again; your text is still here." +
                 if (said.isEmpty()) "" else "\nThe site said: $said")
 
@@ -157,7 +157,8 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
         }
         val page = Jsoup.parse(reply.text)
         val said = page.title().ifBlank { page.text() }.trim().take(MAX_QUOTE)
-        if (reply.code == 200) return PostUnconfirmedException(said)
+        // A busy server can still have taken the post.
+        if (reply.code == 200 || reply.code >= 500) return PostUnconfirmedException(said.ifEmpty { if (reply.code == 200) "" else "Error ${reply.code}" })
         return refused(board, "The site answered with error ${reply.code}" + if (said.isEmpty()) "" else ": $said")
     }
 

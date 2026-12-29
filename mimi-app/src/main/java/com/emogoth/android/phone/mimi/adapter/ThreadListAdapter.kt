@@ -875,7 +875,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
                         a.isClosed != b.isClosed ||
                         a.isSticky != b.isSticky ||
                         a.filename != b.filename ||
-                        a.comment?.toString() != b.comment?.toString()
+                        a.comment !== b.comment && a.comment?.toString() != b.comment?.toString()
             }
         }
     }

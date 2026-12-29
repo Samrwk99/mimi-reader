@@ -72,7 +72,16 @@ public class ProcessThreadTask {
         return processThread(posts, userPosts, boardName, threadId, 0L);
     }
 
+    /** The same, but what is in {@code prepared} from an earlier time isn't done again. */
+    public static ChanThread processThread(List<ChanPost> posts, final List<Long> userPosts, final String boardName, final long threadId, final PreparedPosts prepared) {
+        return processThread(posts, userPosts, boardName, threadId, 0L, prepared);
+    }
+
     public static ChanThread processThread(List<ChanPost> posts, final List<Long> userPosts, final String boardName, final long threadId, final long highlightedPost) {
+        return processThread(posts, userPosts, boardName, threadId, highlightedPost, null);
+    }
+
+    private static ChanThread processThread(List<ChanPost> posts, final List<Long> userPosts, final String boardName, final long threadId, final long highlightedPost, final PreparedPosts prepared) {
         final Resources res = MimiApplication.getInstance().getResources();
         if (posts == null || res == null) {
             return ChanThread.empty();
@@ -82,14 +91,14 @@ public class ProcessThreadTask {
         updatedThread.setBoardName(boardName);
         updatedThread.setThreadId(threadId);
 
-        List<ChanPost> updatedPosts = updatePostList(posts, userPosts, boardName, threadId, highlightedPost);
+        List<ChanPost> updatedPosts = updatePostList(posts, userPosts, boardName, threadId, highlightedPost, prepared);
         updatedThread.setPosts(updatedPosts);
 
         return updatedThread;
     }
 
     public static Function<List<ChanPost>, List<ChanPost>> processPostList(final List<ChanPost> posts, final List<Long> userPosts, final ChanThread thread, final long highlightedPost) {
-        return postList -> updatePostList(posts, userPosts, thread.getBoardName(), thread.getThreadId(), highlightedPost);
+        return postList -> updatePostList(posts, userPosts, thread.getBoardName(), thread.getThreadId(), highlightedPost, null);
     }
 
     public static Function<List<ChanPost>, List<ChanPost>> processPostList(final List<ChanPost> posts, final List<Long> userPosts, final ChanThread thread) {
@@ -130,7 +139,7 @@ public class ProcessThreadTask {
 
     }
 
-    private static List<ChanPost> updatePostList(final List<ChanPost> posts, List<Long> userPosts, final String boardName, final long threadId, final long highlightedPost) {
+    private static List<ChanPost> updatePostList(final List<ChanPost> posts, List<Long> userPosts, final String boardName, final long threadId, final long highlightedPost, final PreparedPosts prepared) {
         final Context context = MimiApplication.getInstance().getApplicationContext();
         List<ChanPost> updatedPosts = new ArrayList<>(posts.size());
         List<Long> hightlightedPosts = new ArrayList<>();
@@ -145,6 +154,16 @@ public class ProcessThreadTask {
                 .setHighlightColor(MimiUtil.getInstance().getHighlightColor())
                 .setLinkColor(MimiUtil.getInstance().getLinkColor());
 
+        if (prepared != null) {
+            final List<Object> settings = new ArrayList<>();
+            settings.add(new ArrayList<>(userPosts));
+            settings.add(MimiUtil.getInstance().getQuoteColor());
+            settings.add(MimiUtil.getInstance().getReplyColor());
+            settings.add(MimiUtil.getInstance().getHighlightColor());
+            settings.add(MimiUtil.getInstance().getLinkColor());
+            prepared.start(settings);
+        }
+
         final Map<Long, ChanPost> postsById = new HashMap<>(posts.size() * 2);
         for (ChanPost post : posts) {
             if (!postsById.containsKey(post.getNo())) {
@@ -154,20 +173,27 @@ public class ProcessThreadTask {
 
         for (int i = 0; i < posts.size(); i++) {
             final ChanPost post = new ChanPost(posts.get(i));
-            post.setDisplayedName(FourChanUtil.getUserName(
-                    context.getResources(),
-                    post.getName(),
-                    post.getCapcode()
-            ));
+            if (prepared == null || !prepared.fill(post)) {
+                post.setDisplayedName(FourChanUtil.getUserName(
+                        context.getResources(),
+                        post.getName(),
+                        post.getCapcode()
+                ));
 
-            if (post.getCom() != null) {
-                parserBuilder.setBoardName(boardName)
-                        .setComment(post.getCom())
-                        .setThreadId(post.getResto())
-                        .setReplies(post.getRepliesTo())
-                        .setUserPostIds(userPosts)
-                        .setHighlightedPosts(hightlightedPosts);
-                post.setComment(parserBuilder.build().parse());
+                if (post.getCom() != null) {
+                    parserBuilder.setBoardName(boardName)
+                            .setComment(post.getCom())
+                            .setThreadId(post.getResto())
+                            .setReplies(post.getRepliesTo())
+                            .setUserPostIds(userPosts)
+                            .setHighlightedPosts(hightlightedPosts);
+                    post.setComment(parserBuilder.build().parse());
+                }
+
+                if (post.getSub() != null) {
+                    post.setSubject(Html.fromHtml(post.getSub()));
+                }
+                if (prepared != null) prepared.keep(post);
             }
 
             if (post.getRepliesTo() != null) {
@@ -181,10 +207,6 @@ public class ProcessThreadTask {
                         // ignore
                     }
                 }
-            }
-
-            if (post.getSub() != null) {
-                post.setSubject(Html.fromHtml(post.getSub()));
             }
 
             updatedPosts.add(post);

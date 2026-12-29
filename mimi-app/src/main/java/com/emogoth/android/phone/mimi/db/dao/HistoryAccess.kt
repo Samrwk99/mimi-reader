@@ -90,6 +90,9 @@ abstract class HistoryAccess : BaseDao<History>() {
     @Query("SELECT ${History.BOARD_NAME} AS board, ${History.THREAD_ID} AS thread FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = :watched")
     abstract fun getThreads(watched: Boolean): List<SavedThread>
 
+    @Query("SELECT ${History.BOARD_NAME} AS board, ${History.THREAD_ID} AS thread FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.UNREAD_COUNT} > 0")
+    abstract fun watchUnread(): Flowable<List<SavedThread>>
+
     @Query("DELETE FROM ${MimiDatabase.HISTORY_TABLE} WHERE ${History.WATCHED} = :watched")
     abstract fun clear(watched: Boolean)
 

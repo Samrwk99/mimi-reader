@@ -326,6 +326,7 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
         if (pos < 0) {
             return
         }
+        OpenThreads.justOpened(boardName, threadId)
         tabs_pager.setCurrentItem(pos, true)
         val evicted = adapter.consumeLastEvictedTab()
         if (evicted != null) {
@@ -478,35 +479,16 @@ class TabsActivity : MimiActivity(), BoardItemClickListener, View.OnClickListene
     }
 
     fun startDatabaseObserver() {
-        historyObserver = HistoryTableConnection.observeHistory()
+        historyObserver = HistoryTableConnection.watchUnread()
                 .compose(DatabaseUtils.applySchedulers())
-                .subscribe {
-                    for (history in it) {
-                        updateTabHighlight(history.boardName, history.threadId, history.unreadCount)
-                    }
-                }
-    }
-
-    fun updateTabHighlight(boardName: String, threadId: Long, unread: Int) {
-        if (tabPagerAdapter != null) {
-            val tabIndex = tabPagerAdapter?.getPositionByThread(boardName, threadId) ?: -1
-            if (tabIndex >= 0) {
-                val t = tab_layout.getTabAt(tabIndex)
-                if (t != null) {
-                    val v = t.customView
-                    if (v != null) {
-                        val highlightView = v.findViewById<View>(R.id.highlight)
-                        if (highlightView != null) {
-                            if (unread > 0) {
-                                highlightView.visibility = View.VISIBLE
-                            } else {
-                                highlightView.visibility = View.GONE
-                            }
+                .subscribe({ unread ->
+                    tabPagerAdapter?.items.orEmpty().forEachIndexed { position, item ->
+                        if (item.tabType == TabPagerAdapter.TabType.THREAD) {
+                            tab_layout.getTabAt(position)?.customView?.findViewById<View>(R.id.highlight)
+                                    ?.visibility = if (item.threadKey in unread) View.VISIBLE else View.GONE
                         }
                     }
-                }
-            }
-        }
+                }, { Log.e(LOG_TAG, "Error watching for unread threads", it) })
     }
 
     override fun onTabClosed(id: Long, boardName: String, boardTitle: String, closeOthers: Boolean) {

@@ -44,7 +44,7 @@ class BrowserRouteTest {
     fun aSiteThatOnlyTrustsTheBrowserIsReadThroughIt() {
         var opened = 0
         var passed = false
-        val client = OkHttpClient.Builder().addInterceptor(BrowserRoute {
+        val client = OkHttpClient.Builder().addInterceptor(BrowserRoute({ true }) {
             opened++
             if (passed) FakePage("all the posts") else null
         }).build()

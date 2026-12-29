@@ -25,6 +25,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.Html;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -75,6 +76,11 @@ import com.emogoth.android.phone.mimi.db.UserPostTableConnection;
 import com.emogoth.android.phone.mimi.dialog.CaptchaDialog;
 import com.emogoth.android.phone.mimi.dialog.SiteCaptchaDialog;
 import com.emogoth.android.phone.mimi.dialog.SitePostDialog;
+import com.emogoth.android.phone.mimi.site.EarlierPostException;
+import com.emogoth.android.phone.mimi.site.NotPostedException;
+import com.emogoth.android.phone.mimi.site.PostCheck;
+import com.emogoth.android.phone.mimi.site.PostLookalikeException;
+import com.emogoth.android.phone.mimi.site.PostUncheckedException;
 import com.emogoth.android.phone.mimi.site.AddedSite;
 import com.emogoth.android.phone.mimi.site.BoardName;
 import com.emogoth.android.phone.mimi.site.Site;
@@ -184,6 +190,7 @@ public class PostFragment extends BottomSheetDialogFragment {
     private AppCompatTextView sageButton;
     private boolean formCleared = false;
 
+    private static final String EXTRA_NEWEST_KNOWN = "post_newest_known";
     /** Tells that the text is worth keeping even when the user closes the form without typing. */
     static final String EXTRA_TEXT_TOUCHED = "post_text_touched";
     private static final String FOUR_CHAN = "4chan.org";
@@ -449,11 +456,18 @@ public class PostFragment extends BottomSheetDialogFragment {
         submission = new ViewModelProvider(this).get(PostSubmissionViewModel.class);
         if (savedInstanceState != null && savedInstanceState.getBoolean("post_sending")
                 && !submission.isSending() && submission.getState().getValue().receipt == null) {
+            submission.interrupted(textToSend(), savedInstanceState.getLong(EXTRA_NEWEST_KNOWN));
             showPostError(getString(R.string.post_interrupted));
         }
+        submission.open(boardName, isNewPost ? 0 : threadId, savedInstanceState == null ? 0 : savedInstanceState.getLong(EXTRA_NEWEST_KNOWN));
         submission.getState().observe(getViewLifecycleOwner(), state -> {
             setSending(state.sending);
-            if (state.receipt != null) {
+            if (state.checking) showPostError(getString(R.string.post_looking));
+            if (state.mayGo) {
+                submission.consume();
+                postError.setVisibility(View.GONE);
+                view.post(this::send);
+            } else if (state.receipt != null) {
                 submission.consume();
                 completePost(state.receipt);
             } else if (state.error != null) {
@@ -476,9 +490,19 @@ public class PostFragment extends BottomSheetDialogFragment {
                     });
                     return;
                 }
+                if (state.error instanceof PostLookalikeException) {
+                    if (postListener != null) postListener.onError(state.error);
+                    askAboutLookalike((PostLookalikeException) state.error);
+                    return;
+                }
+                if (state.error instanceof EarlierPostException) {
+                    if (postListener != null) postListener.onError(state.error);
+                    askToSendAgain(((EarlierPostException) state.error).getReceipt());
+                    return;
+                }
                 showPostError(getString(R.string.post_attempt_failed, state.error.getLocalizedMessage()));
                 offerSitePage(state.error);
-                explainFailure(state.error);
+                if (state.error instanceof PostUncheckedException) askWhatToDo(); else explainFailure(state.error, true);
                 if (postListener != null) postListener.onError(state.error);
             }
         });
@@ -598,7 +622,59 @@ public class PostFragment extends BottomSheetDialogFragment {
         captchaRequired = true;
     }
 
+    private PostSubmissionViewModel.Text textToSend() {
+        return new PostSubmissionViewModel.Text(boardName, isNewPost ? 0 : threadId, orEmpty(subject), orEmpty(comment), attachedFiles());
+    }
+
+    /** Only the user can tell whether a short text that others could have written too is theirs. */
+    private void askAboutLookalike(PostLookalikeException lookalike) {
+        showPostError(getString(R.string.post_unsure));
+        if (!isAdded() || getChildFragmentManager().isStateSaved()) return;
+        final String text = Html.fromHtml(orEmpty(lookalike.getFound().getCom())).toString().trim();
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.post_yours_question)
+                .setMessage(getString(R.string.post_yours_text, lookalike.getReceipt().post, text))
+                .setPositiveButton(R.string.yes, (dialog, which) -> submission.finish(lookalike.getReceipt()))
+                .setNegativeButton(R.string.no, (dialog, which) -> {
+                    lookalike.getAttempt().getNotMine().add(lookalike.getReceipt().post);
+                    showPostError(getString(R.string.site_page_closed));
+                })
+                .show();
+    }
+
+    /** The text was changed after a post that seemed to fail, and then turned out to have arrived. */
+    private void askToSendAgain(PostingProtocol.Receipt earlier) {
+        showPostError(getString(R.string.post_earlier_arrived, earlier.post));
+        PostCheck.forget(boardName, isNewPost ? 0 : threadId);
+        UserPostTableConnection.addPost(boardName, earlier.thread, earlier.post)
+                .compose(DatabaseUtils.applySingleSchedulers())
+                .subscribe(ignored -> {}, error -> Log.w(LOG_TAG, "Could not record posted ID locally"));
+        if (!isAdded() || getChildFragmentManager().isStateSaved()) return;
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.post_send_again_question)
+                .setMessage(getString(R.string.post_earlier_arrived, earlier.post))
+                .setPositiveButton(R.string.post_send_too, (dialog, which) -> send())
+                .setNegativeButton(R.string.not_now, null)
+                .show();
+    }
+
+    /** Neither the site nor the thread could be asked, but the user may have seen what happened. */
+    private void askWhatToDo() {
+        if (!isAdded() || getChildFragmentManager().isStateSaved()) return;
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.site_posted_question)
+                .setMessage(R.string.post_unchecked_text)
+                .setPositiveButton(R.string.post_arrived, (dialog, which) -> finishWithoutNumber())
+                .setNegativeButton(R.string.ok, null)
+                .setNeutralButton(R.string.post_send_anyway, (dialog, which) -> {
+                    PostCheck.forget(boardName, isNewPost ? 0 : threadId);
+                    send();
+                })
+                .show();
+    }
+
     private void completePost(PostingProtocol.Receipt receipt) {
+        PostCheck.forget(boardName, isNewPost ? 0 : threadId);
         String postId = Long.toString(receipt.post);
         if (isNewPost) {
             threadId = receipt.thread;
@@ -692,7 +768,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         if (!TextUtils.isEmpty(imagePath)) params.put("upfile", new File(imagePath));
         PostingProtocol.board(boardName);
         ChanConnector connector = Sites.of(boardName).connector(createPostingClient());
-        submission.submit(Single.defer(() -> connector.post(boardName, params)).map(PostingProtocol::parseResponse));
+        submission.submit(textToSend(), Single.defer(() -> connector.post(boardName, params)).map(PostingProtocol::parseResponse));
     }
 
     protected okhttp3.OkHttpClient createPostingClient() {
@@ -805,6 +881,7 @@ public class PostFragment extends BottomSheetDialogFragment {
     public void onSaveInstanceState(Bundle outState) {
         saveFormData();
         outState.putBoolean("post_sending", submission != null && submission.isSending());
+        outState.putLong(EXTRA_NEWEST_KNOWN, submission == null ? 0 : submission.getKnown());
         outState.putString("post_flag", selectedFlag);
         outState.putString("post_spoiler", spoilerValue);
         outState.putLong(Extras.EXTRAS_THREAD_ID, threadId);
@@ -1039,6 +1116,17 @@ public class PostFragment extends BottomSheetDialogFragment {
         }
         // If it doesn't go through, the text has to be there again.
         textTouched = true;
+        if (PostCheck.unclear(boardName, isNewPost ? 0 : threadId) != null) {
+            // The last one may have arrived after all, and shouldn't be there twice.
+            submission.recheck(textToSend());
+        } else {
+            send();
+        }
+    }
+
+    private void send() {
+        if (submission == null || submission.isSending() || !isAdded()) return;
+        saveFormData();
         if (addedSite() != null) {
             askSite(null);
             return;
@@ -1092,7 +1180,7 @@ public class PostFragment extends BottomSheetDialogFragment {
                     setSending(false);
                     showPostError(getString(R.string.post_attempt_failed, error.getLocalizedMessage()));
                     offerSitePage(error);
-                    explainFailure(error);
+                    explainFailure(error, false);
                 });
     }
 
@@ -1142,7 +1230,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         final SiteForm form = new SiteForm(draft(files), site.getId());
         showPostError(getString(R.string.site_sending_page));
         final ViewGroup screen = requireActivity().findViewById(android.R.id.content);
-        submission.submit(Single.fromCallable(() -> new QuietPost(form, page, screen).send()));
+        submission.submit(textToSend(), Single.fromCallable(() -> new QuietPost(form, page, screen).send()));
         if (postListener != null) postListener.onStartPost();
     }
 
@@ -1165,22 +1253,16 @@ public class PostFragment extends BottomSheetDialogFragment {
         if (submission == null || openSitePage == null || !isAdded()) return;
         if (post > 0) {
             openSitePage.setVisibility(View.GONE);
-            submission.submit(Single.just(new PostingProtocol.Receipt(isNewPost ? (thread > 0 ? thread : post) : threadId, post)));
+            submission.finish(new PostingProtocol.Receipt(isNewPost ? (thread > 0 ? thread : post) : threadId, post));
             return;
         }
-        showPostError(getString(R.string.site_page_closed));
-        if (!tried) return;
-        new MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.site_posted_question)
-                .setMessage(R.string.site_posted_question_text)
-                .setPositiveButton(R.string.yes, (dialog, which) -> finishWithoutNumber())
-                .setNegativeButton(R.string.no, null)
-                .show();
+        if (tried) submission.lookFor(textToSend()); else showPostError(getString(R.string.site_page_closed));
     }
 
     /** The user saw the post go through, but its number isn't known. */
     private void finishWithoutNumber() {
         if (!isAdded()) return;
+        PostCheck.forget(boardName, isNewPost ? 0 : threadId);
         cleanUpTempImage();
         clearForm();
         if (postListener != null) postListener.onSuccess("");
@@ -1207,7 +1289,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         }
         final Draft draft = draft(files);
         showPostError(getString(R.string.site_sending_post));
-        submission.submit(Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).post(draft, answer)));
+        submission.submit(textToSend(), Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).post(draft, answer)));
         if (postListener != null) postListener.onStartPost();
     }
 
@@ -1267,15 +1349,15 @@ public class PostFragment extends BottomSheetDialogFragment {
     }
 
     /** The line in the form is easy to miss, so what an added site says is also shown on its own. */
-    private void explainFailure(Throwable error) {
+    private void explainFailure(Throwable error, boolean sent) {
         if (addedSite() == null || !isAdded() || getChildFragmentManager().isStateSaved()) return;
         final boolean check = SiteChecks.find(error) != null;
-        final boolean refused = check || error instanceof PostRefusedException;
+        final boolean refused = !sent || check || error instanceof PostRefusedException || error instanceof NotPostedException;
         final MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(requireContext())
                 .setTitle(refused ? R.string.site_post_failed : R.string.site_post_unsure)
                 .setMessage(error.getLocalizedMessage())
                 .setNegativeButton(R.string.ok, null);
-        if (check || refused && ((PostRefusedException) error).getPage() != null) {
+        if (check || error instanceof PostRefusedException && ((PostRefusedException) error).getPage() != null) {
             dialog.setPositiveButton(R.string.site_check_open, (d, which) -> openSitePage.performClick());
         }
         dialog.show();

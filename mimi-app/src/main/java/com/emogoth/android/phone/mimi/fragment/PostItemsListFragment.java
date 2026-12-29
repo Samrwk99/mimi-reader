@@ -376,18 +376,11 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                     postList.clear();
 
                     RxUtil.safeUnsubscribe(fetchHistorySubscription);
-                    fetchHistorySubscription = HistoryTableConnection.fetchHistory()
-                            .map(histories -> {
-                                final Map<Long, Boolean> watched = new HashMap<>();
-                                for (History history : histories) {
-                                    watched.put(BoardName.threadKey(history.getBoardName(), history.getThreadId()), history.getWatched());
-                                }
+                    fetchHistorySubscription = HistoryTableConnection.fetchBookmarkKeys()
+                            .map(bookmarks -> {
                                 final List<ChanPost> matched = catalog.getPosts();
                                 for (ChanPost post : matched) {
-                                    final long key = BoardName.threadKey(boardName, post.getNo());
-                                    if (watched.containsKey(key)) {
-                                        post.setWatched(watched.get(key));
-                                    }
+                                    post.setWatched(bookmarks.contains(BoardName.threadKey(boardName, post.getNo())));
                                 }
                                 return matched;
                             })
@@ -1286,6 +1279,8 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
         if (parent.getCount() > position) {
             ChanBoard b = (ChanBoard) parent.getItemAtPosition(position);
+            // The list also reports its first selection, which is the board that is already loading.
+            if (TextUtils.equals(boardName, b.getName())) return;
             boardName = b.getName();
             boardTitle = b.getTitle();
 

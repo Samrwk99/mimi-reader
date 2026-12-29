@@ -1,8 +1,6 @@
 package com.emogoth.android.phone.mimi.util;
 
 import java.io.IOException;
-import java.io.InterruptedIOException;
-import java.util.concurrent.TimeUnit;
 
 import okhttp3.Interceptor;
 import okhttp3.Response;
@@ -15,43 +13,17 @@ public final class ApiRequestLimiter implements Interceptor {
     static final String API_HOST = "a.4cdn.org";
     static final long MIN_REQUEST_INTERVAL_MILLIS = 1_000L;
 
-    private long nextRequestAtMillis;
-    private boolean hasReservation;
+    private final Turns turns = new Turns(MIN_REQUEST_INTERVAL_MILLIS);
 
     @Override
     public Response intercept(Chain chain) throws IOException {
-        final long delayMillis = reserveDelayMillis(
-                chain.request().url().host(),
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
-
-        if (delayMillis > 0L) {
-            try {
-                Thread.sleep(delayMillis);
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                InterruptedIOException interrupted =
-                        new InterruptedIOException("Interrupted while waiting for the API rate limit");
-                interrupted.initCause(error);
-                throw interrupted;
-            }
+        if (isLimited(chain.request().url().host())) {
+            turns.await(chain.call());
         }
-
         return chain.proceed(chain.request());
     }
 
-    synchronized long reserveDelayMillis(String host, long nowMillis) {
-        if (!API_HOST.equalsIgnoreCase(host)) {
-            return 0L;
-        }
-
-        if (!hasReservation) {
-            hasReservation = true;
-            nextRequestAtMillis = nowMillis + MIN_REQUEST_INTERVAL_MILLIS;
-            return 0L;
-        }
-
-        final long scheduledAt = Math.max(nowMillis, nextRequestAtMillis);
-        nextRequestAtMillis = scheduledAt + MIN_REQUEST_INTERVAL_MILLIS;
-        return scheduledAt - nowMillis;
+    static boolean isLimited(String host) {
+        return API_HOST.equalsIgnoreCase(host);
     }
 }

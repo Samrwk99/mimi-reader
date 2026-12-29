@@ -38,6 +38,22 @@ object HistoryTableConnection {
     @JvmStatic
     fun observeHistory(): Flowable<List<History>> = SiteStorage.watchAll({ it }) { it.history().getAll() }
 
+    /**
+     * The [SavedThread.key] of every thread with unread posts. The history itself can be thousands of
+     * threads long and changes after every pause in scrolling, so it is never read for this.
+     */
+    fun watchUnread(): Flowable<Set<Long>> = SiteStorage.watchAll({ it }) { it.history().watchUnread() }
+            .map { threads -> threads.mapTo(HashSet<Long>()) { it.key } as Set<Long> }
+            .distinctUntilChanged()
+
+    /** The [SavedThread.key] of every bookmark. */
+    @JvmStatic
+    fun fetchBookmarkKeys(): Single<Set<Long>> = DatabaseUtils.singleOnIo {
+        val keys = HashSet<Long>()
+        SiteStorage.onEach { database -> database.history().getThreads(true).mapTo(keys) { it.key } }
+        keys
+    }
+
     @JvmStatic
     fun fetchHistory(watched: Boolean): Single<List<History>> = observeHistory(watched).first(emptyList())
 

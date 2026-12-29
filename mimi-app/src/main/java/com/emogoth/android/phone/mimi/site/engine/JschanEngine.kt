@@ -161,6 +161,7 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
                     it.list("errors").mapNotNull { line -> line.asTextOrNull() }).joinToString(" ")
         } ?: org.jsoup.Jsoup.parse(reply.text).text().take(300)
         if (reply.code < 400 && words.isBlank()) throw PostUnconfirmedException()
+        if (json == null && reply.code >= 500) throw unclear(draft.board, reply)
         if (words.contains("bypass", ignoreCase = true)) {
             throw refused(draft.board, "The site wants an extra check before you can post.", http.resolve("/bypass.html"))
         }

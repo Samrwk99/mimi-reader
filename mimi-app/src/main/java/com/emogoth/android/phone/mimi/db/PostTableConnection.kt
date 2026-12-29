@@ -5,6 +5,7 @@ import com.mimireader.chanlib.models.ChanPost
 import com.mimireader.chanlib.models.ChanThread
 import io.reactivex.Flowable
 import io.reactivex.Single
+import io.reactivex.schedulers.Schedulers
 import io.reactivex.functions.Function
 
 object PostTableConnection {
@@ -18,7 +19,11 @@ object PostTableConnection {
 
     @JvmStatic
     fun watchThread(boardName: String, threadId: Long): Flowable<List<Post>> {
-        return SiteStorage.forBoard(boardName)?.posts()?.getThread(boardName, threadId) ?: Flowable.just(emptyList())
+        val posts = SiteStorage.forBoard(boardName)?.posts() ?: return Flowable.just(emptyList())
+        return posts.watchVersion(boardName, threadId)
+                .distinctUntilChanged()
+                .observeOn(Schedulers.io())
+                .map { posts.getThreadNow(boardName, threadId) }
     }
 
     @JvmStatic
@@ -41,7 +46,7 @@ object PostTableConnection {
     fun putThread(thread: ChanThread): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
             val postDao = SiteStorage.forBoard(thread.boardName)?.posts() ?: return@singleOnIo false
-            postDao.replaceThread(thread.boardName, thread.threadId, convertToPosts(thread)).all { it > 0 }
+            postDao.saveThread(thread.boardName, thread.threadId, convertToPosts(thread))
         }
     }
 

@@ -159,6 +159,7 @@ class FutabaEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
             throw refused(draft.board, json.text("reason") ?: json.text("status"))
         }
         val text = plain(reply.text)
+        if (reply.code >= 500) throw unclear(draft.board, reply)
         if (reply.code != 200) throw refused(draft.board, text.take(300).ifEmpty { "The site answered with error ${reply.code}" })
         // "ok" alone is how older boards confirm, without saying which number the post got.
         if (text.isEmpty() || text == "ok" || text.contains("書きこみました")) throw PostUnconfirmedException()

@@ -35,7 +35,7 @@ class SiteStorageTest {
             assertTrue(db.hiddenThreads().insert(HiddenThread().apply { boardName = board; threadId = 500 }) > 0)
             assertTrue(db.userPosts().insert(UserPost(null, 500, 501, board, 1)) > 0)
             assertTrue(db.filters().insert(Filter().apply { boardName = board; this.name = "spam"; filter = "x" }) > 0)
-            db.posts().replaceThread(board, 500, listOf(post(board, 500), post(board, 501)))
+            db.posts().saveThread(board, 500, listOf(post(board, 500), post(board, 501)))
         }
         // The same thread again is still refused.
         assertEquals(-1L, db.history().insert(History(threadId = 500, boardName = "a@board.test")))
@@ -70,7 +70,7 @@ class SiteStorageTest {
         val plain = { Room.databaseBuilder(context, MimiDatabase::class.java, name).build() }
         plain().apply {
             history().insert(History(threadId = 100, boardName = "g", text = "saved", watched = true))
-            posts().replaceThread("g", 100, listOf(post("g", 100)))
+            posts().saveThread("g", 100, listOf(post("g", 100)))
             close()
         }
         val db = plain().also { database = it }

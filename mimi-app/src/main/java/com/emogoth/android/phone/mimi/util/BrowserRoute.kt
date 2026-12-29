@@ -1,5 +1,6 @@
 package com.emogoth.android.phone.mimi.util
 
+import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.site.SiteChecks
 import com.emogoth.android.phone.mimi.site.Sites
 import com.google.gson.Gson
@@ -36,7 +37,8 @@ import java.util.concurrent.atomic.AtomicLong
  * the app's browser instead. When the check hasn't been passed there either, the refusal goes on
  * as usual and the user is asked.
  */
-class BrowserRoute(private val open: (String) -> BrowserPage? = { HiddenPage.open(it) }) : Interceptor {
+class BrowserRoute(private val inBackground: () -> Boolean = { MimiApplication.instance.background },
+                   private val open: (String) -> BrowserPage? = { HiddenPage.open(it) }) : Interceptor {
     private class Slot {
         var page: BrowserPage? = null
         var refusedAt = 0L
@@ -145,18 +147,29 @@ class BrowserRoute(private val open: (String) -> BrowserPage? = { HiddenPage.ope
         slot.page = null
     }
 
-    /** A page nobody has used for a while only takes up memory. */
     private fun free(slot: Slot) {
         slot.usedAt = System.nanoTime()
-        if (slot.users.decrementAndGet() > 0) return
+        if (slot.users.decrementAndGet() == 0) closeLater(slot)
+    }
+
+    /**
+     * A page nobody has used for a while only takes up memory. Opening it again is slow though, so it
+     * stays longer while the app is on screen, long enough to read a thread and open another.
+     */
+    private fun closeLater(slot: Slot) {
+        val usedAt = slot.usedAt
         cleaner.schedule({
             synchronized(slot) {
-                if (slot.users.get() == 0 && System.nanoTime() - slot.usedAt >= TimeUnit.SECONDS.toNanos(IDLE_SECONDS)) {
+                // Later uses have their own check.
+                if (slot.users.get() > 0 || slot.usedAt != usedAt) return@synchronized
+                if (!inBackground() && System.nanoTime() - usedAt < TimeUnit.SECONDS.toNanos(IDLE_ON_SCREEN_SECONDS)) {
+                    closeLater(slot)
+                } else {
                     slot.page?.close()
                     slot.page = null
                 }
             }
-        }, IDLE_SECONDS + 1, TimeUnit.SECONDS)
+        }, IDLE_SECONDS, TimeUnit.SECONDS)
     }
 
     /** One request made by a script on the page, whose answer is collected in pieces. */
@@ -247,6 +260,7 @@ class BrowserRoute(private val open: (String) -> BrowserPage? = { HiddenPage.ope
 
     private companion object {
         const val IDLE_SECONDS = 90L
+        const val IDLE_ON_SCREEN_SECONDS = 360L
         const val REFUSED_NANOS = 30 * 1_000_000_000L
         const val QUIET_NANOS = 90 * 1_000_000_000L
         const val PIECE = 384L * 1024
