@@ -7,7 +7,6 @@ import android.view.View
 import androidx.core.net.toUri
 import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
-import com.emogoth.android.phone.mimi.BuildConfig
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 
 
@@ -19,7 +18,6 @@ class ImagePage(context: Context, viewModel: GalleryViewModel) : GalleryPage(con
 
     val view = SubsamplingScaleImageView(context)
     init {
-        view.setDebug(BuildConfig.DEBUG)
         addMainChildView(view)
     }
 

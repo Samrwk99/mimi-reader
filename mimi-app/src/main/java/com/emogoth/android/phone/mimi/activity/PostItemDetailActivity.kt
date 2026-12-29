@@ -23,6 +23,7 @@ import com.emogoth.android.phone.mimi.interfaces.IToolbarContainer
 import com.emogoth.android.phone.mimi.interfaces.ReplyClickListener
 import com.emogoth.android.phone.mimi.interfaces.ThreadSelectedListener
 import com.emogoth.android.phone.mimi.model.ThreadInfo
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.Extras
 import com.emogoth.android.phone.mimi.util.MimiUtil
 import com.emogoth.android.phone.mimi.util.RxUtil
@@ -44,6 +45,11 @@ import java.io.File
 class PostItemDetailActivity : MimiActivity(), View.OnClickListener, SharedPreferences.OnSharedPreferenceChangeListener, IToolbarContainer {
     private var fromUrl = false
     private var singleThread = false
+    // Bookmarks opened as pages can be from several sites.
+    private val hasOtherSites by lazy {
+        intent.getParcelableArrayListExtra<ThreadInfo>(Extras.EXTRAS_THREAD_LIST).orEmpty()
+                .any { Sites.of(it.boardName).id != Sites.FOURCHAN_ID }
+    }
     private var boardName: String? = null
     private var threadFragment: MimiFragmentBase? = null
     private var appBarLayout: AppBarLayout? = null
@@ -137,6 +143,8 @@ class PostItemDetailActivity : MimiActivity(), View.OnClickListener, SharedPrefe
         }
         return super.onOptionsItemSelected(item)
     }
+
+    override fun isOtherSiteOpen(): Boolean = hasOtherSites
 
     override fun hasCustomBackNavigation(): Boolean {
         return super.hasCustomBackNavigation() || threadFragment?.canHandleBack() == true

@@ -236,6 +236,13 @@ public class BatchDownloadWorkerTest {
                 namesFor(posts, Collections.emptyMap(), "image.jpg", "photo", "image.jpg"));
     }
 
+    @Test
+    public void addedSitesDoNotRenameSavedFilesBecauseTheirSizesAreRounded() {
+        assertEquals(Collections.singletonList("image-222.jpg"),
+                namesFor("b@8kun.top", Collections.singletonList(image("222", 20, "b")),
+                        Collections.singletonMap("image-222.jpg", 23L), "image-222.jpg"));
+    }
+
     private static ChanPost image(String tim, int size, String md5) {
         final ChanPost post = new ChanPost();
         post.setTim(tim);
@@ -245,8 +252,13 @@ public class BatchDownloadWorkerTest {
     }
 
     private static List<String> namesFor(List<ChanPost> posts, Map<String, Long> folder, String... names) {
+        return namesFor("g", posts, folder, names);
+    }
+
+    private static List<String> namesFor(String board, List<ChanPost> posts, Map<String, Long> folder,
+                                         String... names) {
         final List<String> filenames = new ArrayList<>(Arrays.asList(names));
-        BatchDownloadWorker.separateSameNames(posts, filenames,
+        BatchDownloadWorker.separateSameNames(board, posts, filenames,
                 name -> folder.getOrDefault(name, BatchDownloadWorker.NO_FILE));
         return filenames;
     }

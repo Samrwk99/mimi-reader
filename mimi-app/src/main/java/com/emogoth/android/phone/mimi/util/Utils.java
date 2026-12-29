@@ -33,7 +33,9 @@ import java.io.IOException;
 import java.io.Reader;
 import java.io.StringWriter;
 import java.nio.charset.Charset;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -47,6 +49,10 @@ public class Utils {
     public static final String SCHEME_FILE = ContentResolver.SCHEME_FILE;
     public static final String SCHEME_CONTENT = ContentResolver.SCHEME_CONTENT;
     public static final String SCHEME_ANDROID_RESOURCE = ContentResolver.SCHEME_ANDROID_RESOURCE;
+
+    private static final List<String> PLAYABLE = Arrays.asList("mov", "m4v", "mkv", "ogv", "3gp",
+            "mp3", "ogg", "oga", "opus", "flac", "wav", "m4a", "aac", "weba");
+    private static final List<String> PICTURES = Arrays.asList("jfif", "jpe", "apng", "bmp", "avif", "heic", "heif");
 
     private Utils() {
     }
@@ -81,6 +87,16 @@ public class Utils {
     public static boolean isVideoExtension(final String extension) {
         final String normalized = normalizeExtension(extension);
         return "webm".equals(normalized) || "mp4".equals(normalized);
+    }
+
+    /** Files the video page can play, including sound on its own. */
+    public static boolean isPlayableExtension(final String extension) {
+        return isVideoExtension(extension) || PLAYABLE.contains(normalizeExtension(extension));
+    }
+
+    /** Files the picture page can show. */
+    public static boolean isPictureExtension(final String extension) {
+        return isImageExtension(extension) || PICTURES.contains(normalizeExtension(extension));
     }
 
     public static boolean isFlashExtension(final String extension) {

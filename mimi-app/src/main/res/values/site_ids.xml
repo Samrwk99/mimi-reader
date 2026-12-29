@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="site_captcha_input" type="id" />
+    <item name="add_site_address" type="id" />
+    <item name="add_site_boards" type="id" />
+</resources>

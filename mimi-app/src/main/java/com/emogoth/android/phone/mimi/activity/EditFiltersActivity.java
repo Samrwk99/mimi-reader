@@ -99,7 +99,7 @@ public class EditFiltersActivity extends MimiActivity {
     }
 
     protected void loadBoards(final String boardName) {
-        boardListSubscription = BoardTableConnection.fetchBoards(MimiUtil.getBoardOrder())
+        boardListSubscription = BoardTableConnection.fetchBoards(boardName, MimiUtil.getBoardOrder())
                 .map(BoardTableConnection::convertBoardDbModelsToChanBoards)
                 .compose(DatabaseUtils.applySingleSchedulers())
                 .subscribe(

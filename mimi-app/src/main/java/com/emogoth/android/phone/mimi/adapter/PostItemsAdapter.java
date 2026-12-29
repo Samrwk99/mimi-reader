@@ -61,9 +61,11 @@ import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.interfaces.GalleryMenuItemClickListener;
 import com.emogoth.android.phone.mimi.interfaces.PostItemClickListener;
 import com.emogoth.android.phone.mimi.model.HeaderFooterViewHolder;
+import com.emogoth.android.phone.mimi.site.Sites;
 import com.bumptech.glide.Glide;
 import com.emogoth.android.phone.mimi.util.MimiPrefs;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
+import com.emogoth.android.phone.mimi.util.PendingReply;
 import com.emogoth.android.phone.mimi.util.MediaContract;
 import com.emogoth.android.phone.mimi.util.MediaThumbnail;
 import com.emogoth.android.phone.mimi.util.OpenThreads;
@@ -99,8 +101,6 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
     protected String boardName;
     protected String boardTitle;
     private int postCount;
-    private String flagUrl;
-    private String trollUrl;
     private PostFilter postFilter;
     private RecyclerView.LayoutManager layoutManager;
 
@@ -110,8 +110,6 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
     private String numberImages;
 
     private Boolean imageSpoilersEnabled;
-    private String spoilerUrl;
-    private String customSpoilerUrl;
 
 
     public enum ManagerType {
@@ -138,7 +136,6 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         this.postCount = postList.size();
         this.clickListener = clickListener;
 
-        setup();
 
         Pair<VectorDrawableCompat, VectorDrawableCompat> drawables = initMetadataDrawables();
         pinDrawable = drawables.first;
@@ -153,8 +150,6 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         numberImages = appContext.getString(R.string.number_images);
 
         imageSpoilersEnabled = MimiPrefs.imageSpoilersEnabled(appContext);
-        spoilerUrl = MimiUtil.https() + appContext.getString(R.string.spoiler_link) + appContext.getString(R.string.spoiler_path);
-        customSpoilerUrl = MimiUtil.https() + appContext.getString(R.string.spoiler_link) + appContext.getString(R.string.custom_spoiler_path);
     }
 
     private Pair<VectorDrawableCompat, VectorDrawableCompat> initMetadataDrawables() {
@@ -176,17 +171,6 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         }
 
         return Pair.create(pin, lock);
-    }
-
-    private void setup() {
-        if (postList.size() == 0) {
-            return;
-        }
-
-        Resources res = MimiApplication.getInstance().getResources();
-
-        this.flagUrl = MimiUtil.https() + res.getString(R.string.flag_int_link);
-        this.trollUrl = MimiUtil.https() + res.getString(R.string.flag_pol_link);
     }
 
     @NonNull
@@ -285,31 +269,14 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
         if (clickListener != null) {
             viewHolder.cardRoot.setOnClickListener(v -> {
-                // The row may have moved since it was drawn, for example after a refresh.
-                final int current = MimiUtil.findPostPositionById(threadId, postList);
-                clickListener.onPostItemClick(v, postList, current >= 0 ? current : position, boardTitle, boardName, threadId);
+                PendingReply.cancel();
+                openThread(v, threadId, holder);
             });
         }
 
         if (viewHolder.flagIcon != null) {
-            final String country;
-            final String url;
-            if (threadItem.getCountry() == null) {
-                country = threadItem.getTrollCountry();
-                if (country != null) {
-                    url = trollUrl + country.toLowerCase() + ".gif";
-                } else {
-                    url = null;
-                }
-            } else {
-                country = threadItem.getCountry();
-                if (country != null) {
-                    url = flagUrl + country.toLowerCase() + ".gif";
-                } else {
-                    url = null;
-                }
-            }
-            if (country != null) {
+            final String url = Sites.of(boardName).flagUrl(threadItem);
+            if (url != null) {
                 viewHolder.flagIcon.setVisibility(View.VISIBLE);
 
                 MimiUtil.loadImageWithFallback(viewHolder.flagIcon, url, null, null, new RequestListener<Drawable>() {
@@ -363,13 +330,11 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
             final String url;
             if (!imageSpoilersEnabled) {
-                url = MediaContract.thumbnailUrl(MimiUtil.https() + MimiApplication.getInstance().getString(R.string.thumb_link), boardName, threadItem);
-            } else if (threadItem.spoiler > 0 && threadItem.getCustomSpoiler() > 0) {
-                url = String.format(customSpoilerUrl, boardName, threadItem.getCustomSpoiler());
+                url = Sites.of(boardName).thumbnailUrl(boardName, threadItem);
             } else if (threadItem.spoiler > 0) {
-                url = spoilerUrl;
+                url = Sites.of(boardName).spoilerUrl(boardName, threadItem);
             } else {
-                url = MediaContract.thumbnailUrl(MimiUtil.https() + MimiApplication.getInstance().getString(R.string.thumb_link), boardName, threadItem);
+                url = Sites.of(boardName).thumbnailUrl(boardName, threadItem);
             }
 //            final String url = chanConnector.getThumbUrl(boardName, threadItem.getTim());
             MediaThumbnail.load(viewHolder.thumbUrl, url, threadItem.getExt());
@@ -436,7 +401,13 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             final PopupMenu menu = new PopupMenu(v.getContext(), v);
             final Activity activity = context instanceof Activity ? (Activity) context : null;
             menu.inflate(R.menu.catalog_item_menu);
+            menu.getMenu().findItem(R.id.reply_menu_item).setVisible(clickListener != null);
             menu.setOnMenuItemClickListener(menuItem -> {
+                if (menuItem.getItemId() == R.id.reply_menu_item) {
+                    PendingReply.ask(boardName, threadId);
+                    openThread(v, threadId, holder);
+                    return true;
+                }
                 if (menuItem.getItemId() == R.id.gallery_menu && activity instanceof GalleryMenuItemClickListener) {
                     ((GalleryMenuItemClickListener) activity).onGalleryMenuItemClick(boardName, threadId);
                     return true;
@@ -473,20 +444,16 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                                 }
                             });
                 } else if (menuItem.getItemId() == R.id.report_menu) {
-                    final String url = "https://" + activity.getString(R.string.sys_link);
-                    final String path = activity.getString(R.string.report_path, boardName, threadId);
-                    final Intent reportIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url + path));
-
-                    activity.startActivity(reportIntent);
+                    final String url = Sites.of(boardName).reportUrl(boardName, threadId, threadId);
+                    activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
 
                     return true;
 
                 } else if (menuItem.getItemId() == R.id.copy_link_menu) {
-                    final String url = "https://" + activity.getString(R.string.board_link);
-                    final String path = activity.getString(R.string.raw_thread_path, boardName, threadId);
+                    final String url = Sites.of(boardName).threadUrl(boardName, threadId);
 
                     android.content.ClipboardManager clipboard = (android.content.ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                    android.content.ClipData clip = android.content.ClipData.newPlainText("thread link", url + path);
+                    android.content.ClipData clip = android.content.ClipData.newPlainText("thread link", url);
                     clipboard.setPrimaryClip(clip);
 
                     Toast.makeText(activity, R.string.text_copied_to_clipboard, Toast.LENGTH_SHORT).show();
@@ -494,9 +461,8 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                     return true;
 
                 } else if (menuItem.getItemId() == R.id.open_link_menu) {
-                    final String url = "https://" + activity.getString(R.string.board_link);
-                    final String path = activity.getString(R.string.raw_thread_path, boardName, threadId);
-                    final Intent openLinkIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url + path));
+                    final String url = Sites.of(boardName).threadUrl(boardName, threadId);
+                    final Intent openLinkIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
 
                     activity.startActivity(openLinkIntent);
 
@@ -535,7 +501,7 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                         .subscribe(saved -> {
                             if (watched) {
                                 RefreshScheduler2.removeThread(boardName, threadId);
-                                OpenThreads.forgetIfClosed(threadId);
+                                OpenThreads.forgetIfClosed(boardName, threadId);
                             } else {
                                 RefreshScheduler2.addThread(boardName, threadId);
                             }
@@ -544,6 +510,13 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         }
 
 
+    }
+
+    private void openThread(View v, long threadId, RecyclerView.ViewHolder holder) {
+        // The row may have moved since it was drawn, for example after a refresh.
+        final int found = MimiUtil.findPostPositionById(threadId, postList);
+        final int position = found >= 0 ? found : holder.getBindingAdapterPosition();
+        if (position >= 0) clickListener.onPostItemClick(v, postList, position, boardTitle, boardName, threadId);
     }
 
     protected void removePost(final int pos) {
@@ -692,7 +665,6 @@ public class PostItemsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         postList.clear();
         postList.addAll(posts);
         postCount = posts.size();
-        setup();
         result.dispatchUpdatesTo(this);
     }
 

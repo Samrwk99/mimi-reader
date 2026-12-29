@@ -91,4 +91,9 @@
         android:title="@string/filter"
         android:icon="@drawable/ic_filter_list"
         app:showAsAction="ifRoom" />
+
+    <item
+        android:id="@+id/open_in_browser_menu"
+        android:title="@string/open_in_browser"
+        app:showAsAction="never" />
 </menu>

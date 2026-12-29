@@ -31,6 +31,16 @@ public final class BrowserNavigator {
         return false;
     }
 
+    /** Opens a page in the phone's browser, also when this app could open the link itself. */
+    public static boolean openPage(Context context, String link) {
+        final Uri uri = Uri.parse(link);
+        final Intent intent = createIntent(context, uri, false, null);
+        // Only browsers take a link without a site in it, so the choice is made with one of those.
+        intent.setSelector(new Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null))
+                .addCategory(Intent.CATEGORY_BROWSABLE));
+        return start(context, intent) || open(context, link, true, null);
+    }
+
     static Intent createIntent(Context context, Uri uri, boolean inCustomTab,
                                @Nullable Integer toolbarColor) {
         Intent intent;

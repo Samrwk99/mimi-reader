@@ -13,6 +13,7 @@ import com.emogoth.android.phone.mimi.activity.StartupActivity
 import com.emogoth.android.phone.mimi.app.MimiApplication.Companion.instance
 import com.emogoth.android.phone.mimi.db.RefreshQueueTableConnection
 import com.emogoth.android.phone.mimi.db.models.QueueItem
+import com.emogoth.android.phone.mimi.site.BoardName
 import com.emogoth.android.phone.mimi.util.Extras
 import com.emogoth.android.phone.mimi.util.MimiPrefs
 import com.emogoth.android.phone.mimi.util.NotificationUtils
@@ -75,7 +76,7 @@ object RefreshNotification {
             if (queueItem.unread > 0) {
                 totalThreads++
                 val hasUnread = resources.getQuantityString(R.plurals.has_unread_plural, queueItem.unread, queueItem.unread)
-                style.addLine("/${queueItem.boardName}/${queueItem.threadId} $hasUnread")
+                style.addLine("${BoardName.label(queueItem.boardName, queueItem.threadId)} $hasUnread")
             }
             totalReplyCount += queueItem.replyCount
             newPostCount += queueItem.unread

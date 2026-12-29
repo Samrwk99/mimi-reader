@@ -9,7 +9,7 @@ import io.reactivex.Flowable
 @Dao
 abstract class CatalogAccess : BaseDao<CatalogPost>() {
 
-    @Query("SELECT * FROM ${MimiDatabase.CATALOG_TABLE} WHERE ${CatalogPost.BOARD_NAME} = :boardName")
+    @Query("SELECT * FROM ${MimiDatabase.CATALOG_TABLE} WHERE ${CatalogPost.BOARD_NAME} = :boardName ORDER BY ${CatalogPost.ID}")
     abstract fun getAll(boardName: String): Flowable<List<CatalogPost>>
 
     @Query("DELETE FROM ${MimiDatabase.CATALOG_TABLE} WHERE ${CatalogPost.BOARD_NAME} = :boardName AND ${CatalogPost.POST_ID} = :threadId")

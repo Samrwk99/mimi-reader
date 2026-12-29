@@ -1,7 +1,6 @@
 package com.emogoth.android.phone.mimi.adapter
 
 import android.annotation.SuppressLint
-import android.content.Context
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.util.Log
@@ -12,18 +11,18 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.emogoth.android.phone.mimi.R
-import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.event.ReplyClickEvent
-import com.emogoth.android.phone.mimi.fourchan.FourChanEndpoints
 import com.emogoth.android.phone.mimi.model.OutsideLink
+import com.emogoth.android.phone.mimi.site.Site
+import com.emogoth.android.phone.mimi.site.Sites
 import com.bumptech.glide.Glide
+import com.emogoth.android.phone.mimi.site.BoardName
 import com.emogoth.android.phone.mimi.util.MimiUtil
 import com.emogoth.android.phone.mimi.util.MediaContract
 import com.emogoth.android.phone.mimi.util.MediaThumbnail
 import com.emogoth.android.phone.mimi.view.LongClickLinkMovementMethod
 import com.mimireader.chanlib.models.ChanPost
 import com.mimireader.chanlib.models.ChanThread
-import java.util.Locale
 
 // final List<ChanPost> replies, final List<OutsideLink> links, final ChanThread thread
 class RepliesListAdapter(val replies: List<ChanPost>, private val links: List<OutsideLink>, val thread: ChanThread) : RecyclerView.Adapter<RepliesViewHolder>() {
@@ -33,8 +32,7 @@ class RepliesListAdapter(val replies: List<ChanPost>, private val links: List<Ou
     }
 
     private val boardName: String
-    private val flagUrl: String
-    private val trollUrl: String
+    private val site: Site
     private val thumbUrlMap: MutableMap<Long, String>
     private var timeMap: Array<CharSequence>
 
@@ -44,14 +42,10 @@ class RepliesListAdapter(val replies: List<ChanPost>, private val links: List<Ou
     var goToPostListener: ((ChanPost) -> Unit)? = null
 
     init {
-        val context: Context = MimiApplication.instance.applicationContext
-        flagUrl = MimiUtil.https() + context.getString(R.string.flag_int_link)
-        trollUrl = MimiUtil.https() + context.getString(R.string.flag_pol_link)
         thumbUrlMap = HashMap()
 
-        FourChanEndpoints.Image
-
         boardName = thread.boardName
+        site = Sites.of(boardName)
         timeMap = Array(replies.size) {
             val post = replies[it]
 
@@ -62,7 +56,7 @@ class RepliesListAdapter(val replies: List<ChanPost>, private val links: List<Ou
                     DateUtils.FORMAT_ABBREV_RELATIVE)
 
             if (MediaContract.hasRemoteMedia(post)) {
-                thumbUrlMap[post.no] = MediaContract.thumbnailUrl(MimiUtil.https() + context.getString(R.string.thumb_link), boardName, post)
+                thumbUrlMap[post.no] = site.thumbnailUrl(boardName, post)
             }
 
             dateString
@@ -98,7 +92,7 @@ class RepliesListAdapter(val replies: List<ChanPost>, private val links: List<Ou
             val postItem = replies[position]
             val time = timeMap[position]
             val thumbUrl = thumbUrlMap[postItem.no]
-            holder.bind(PostData(postItem, time, thumbUrl))
+            holder.bind(PostData(postItem, time, thumbUrl, site.flagUrl(postItem)))
         } else if (holder is LinkViewHolder) {
             val pos = position - replies.size
             val link = links[pos]
@@ -138,25 +132,8 @@ class ChanPostViewHolder(private val v: View,
     override fun bind(item: Any) {
         if (item is PostData) {
             val postItem = item.post
-            val country: String?
-            val flagUrl: String?
-            if (postItem.country == null) {
-                country = postItem.trollCountry
-                flagUrl = if (country != null) {
-                    FourChanEndpoints.Troll + country.lowercase(Locale.ROOT) + ".gif"
-                } else {
-                    null
-                }
-            } else {
-                country = postItem.country
-                flagUrl = if (country != null) {
-                    FourChanEndpoints.Flag + country.lowercase(Locale.ROOT) + ".gif"
-                } else {
-                    null
-                }
-            }
-
-            if (country != null) {
+            val flagUrl = item.flagUrl
+            if (flagUrl != null) {
                 Log.i(LOG_TAG, "flag url=$flagUrl")
                 flagIcon.visibility = View.VISIBLE
                 MimiUtil.loadImageWithFallback(flagIcon, flagUrl, null, R.drawable.placeholder_image, null)
@@ -206,9 +183,9 @@ class LinkViewHolder(itemView: View, private val clickListener: ((OutsideLink) -
     override fun bind(item: Any) {
         if (item is OutsideLink) {
             if (!TextUtils.isEmpty(item.threadId)) {
-                linkText.text = "/${item.boardName}/${item.threadId}"
+                linkText.text = BoardName.label(item.boardName, item.threadId)
             } else {
-                linkText.text = "/${item.boardName}/"
+                linkText.text = BoardName.label(item.boardName)
             }
             itemView.setOnClickListener {
                 clickListener?.invoke(item)
@@ -222,4 +199,4 @@ abstract class RepliesViewHolder(itemView: View) : RecyclerView.ViewHolder(itemV
     abstract fun bind(item: Any)
 }
 
-data class PostData(val post: ChanPost, val time: CharSequence?, val thumbUrl: String?)
+data class PostData(val post: ChanPost, val time: CharSequence?, val thumbUrl: String?, val flagUrl: String?)

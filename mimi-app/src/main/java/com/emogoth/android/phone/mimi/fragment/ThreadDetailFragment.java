@@ -78,10 +78,16 @@ import com.emogoth.android.phone.mimi.interfaces.TabEventListener;
 import com.emogoth.android.phone.mimi.interfaces.TabInterface;
 import com.emogoth.android.phone.mimi.interfaces.ThumbnailClickListener;
 import com.emogoth.android.phone.mimi.model.OutsideLink;
+import com.emogoth.android.phone.mimi.site.BoardName;
+import com.emogoth.android.phone.mimi.dialog.SiteCheckPrompt;
+import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.util.BrowserNavigator;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.GalleryScrollReceiver;
 import com.emogoth.android.phone.mimi.util.LayoutType;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
+import com.emogoth.android.phone.mimi.util.PendingReply;
+import com.emogoth.android.phone.mimi.util.ReplyDrafts;
 import com.emogoth.android.phone.mimi.util.NetworkErrorMessage;
 import com.emogoth.android.phone.mimi.util.OpenThreads;
 import com.emogoth.android.phone.mimi.util.RxUtil;
@@ -145,13 +151,15 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private TextView messageText;
 
     private String replyComment;
+    // A quote was picked on purpose, so it is kept like something the user wrote.
+    private boolean replyIsQuote;
     private PostFragment postFragment;
     private int unreadCount = 0;
     private int loaderId = LOADER_ID;
     private TextView closeMessageButton;
     private TextView retryMessageButton;
+    private final SiteCheckPrompt siteCheck = new SiteCheckPrompt(this, () -> boardName, () -> refresh(true));
     private SwipeRefreshLayout swipeRefreshLayout;
-    private boolean createNewPostFragment = false;
     //    private boolean isWatched;
     private boolean rememberThreadScrollPosition;
     // True until the thread has been put at its starting position. After that, only the user moves it.
@@ -189,7 +197,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private Handler textFindHandler;
     private Runnable updateAdapterRunnable;
 
-    private Bundle postState;
+    private boolean threadLoaded;
     private GalleryScrollReceiver scrollReceiver;
 
     public static ThreadDetailFragment newInstance(long threadId, String boardName, String boardTitle, ChanPost firstPost, boolean stickyAutoRefresh, boolean hasOptionsMenu) {
@@ -235,7 +243,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             }
 
         }
-        OpenThreads.opened(threadId);
+        OpenThreads.opened(boardName, threadId);
 
 //        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
 //        prefs.edit().remove(RefreshJobService.NOTIFICATIONS_KEY_THREAD_SIZE + "." + threadId).apply();
@@ -306,6 +314,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         }
 
         setupRepliesDialog();
+        threadListAdapter.setOnExtraFileClickListener(() -> startPositionPending = false);
         if (getActivity() instanceof ThumbnailClickListener) {
             final ThumbnailClickListener listener = (ThumbnailClickListener) getActivity();
             threadListAdapter.setOnThumbnailClickListener((posts, threadId, position, boardName) -> {
@@ -403,6 +412,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                     if (t instanceof ErrorChanThread) {
                         Log.e(LOG_TAG, "Error while fetching thread", ((ErrorChanThread) t).getError());
                         onErrorResponse(((ErrorChanThread) t).getError());
+                        // The saved copy can still be replied to.
+                        if (currentThread.getPosts().size() > 1) onThreadLoaded(); else PendingReply.cancel();
                     } else if (t instanceof ArchivedChanThread) {
                         if (getActivity() != null && isAdded()) {
                             final String archiveMessage = getString(R.string.archive_message, ((ArchivedChanThread) t).getName());
@@ -414,11 +425,17 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         // Nothing else hides the spinner when the thread has no replies yet.
                         showContent();
                         setThreadRemoved(ThreadRefresher.isGone(t));
+                        if (t.getPosts().size() > 0) onThreadLoaded();
                         Log.d(LOG_TAG, "Returned with " + t.getPosts().size() + " posts in thread /" + t.getBoardName() + "/" + t.getThreadId());
                     }
                 })
                 .doOnError(this::onErrorResponse)
                 .subscribe();
+    }
+
+    @Override
+    public String getSiteId() {
+        return Sites.of(boardName).getId();
     }
 
     @Override
@@ -516,9 +533,12 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 Intent sendIntent = new Intent();
                 sendIntent.setAction(Intent.ACTION_SEND);
                 sendIntent.putExtra(Intent.EXTRA_TEXT,
-                        MimiUtil.https() + getResources().getString(R.string.board_link) + getResources().getString(R.string.raw_thread_path, getBoardName(), getThreadId()));
+                        Sites.of(getBoardName()).threadUrl(getBoardName(), getThreadId()));
                 sendIntent.setType("text/plain");
                 startActivity(sendIntent);
+                return true;
+            } else if (itemId == R.id.open_in_browser_menu) {
+                BrowserNavigator.openPage(getActivity(), Sites.of(getBoardName()).threadUrl(getBoardName(), getThreadId()));
                 return true;
             } else if (itemId == R.id.find_menu) {
                 showFindView();
@@ -747,7 +767,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             }
 
             if (bundle.containsKey(Extras.EXTRAS_POST_STATE)) {
-                postState = bundle.getBundle(Extras.EXTRAS_POST_STATE);
+                final Bundle form = bundle.getBundle(Extras.EXTRAS_POST_STATE);
+                if (form != null) ReplyDrafts.restore(boardName, threadId, form);
             }
         }
 
@@ -820,13 +841,36 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
     private Single<ChanThread> refreshObservable() {
         return viewModel.fetchThread(true)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
                 .doOnSuccess(chanThread -> {
                     if (chanThread instanceof ErrorChanThread) {
                         onErrorResponse(((ErrorChanThread) chanThread).getError());
                     }
-                })
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread());
+                });
+    }
+
+    private void onThreadLoaded() {
+        threadLoaded = true;
+        openPendingReply();
+    }
+
+    /** Carries out a "Reply" chosen on the board, the same way as one chosen here on the first post. */
+    private void openPendingReply() {
+        final View view = getView();
+        if (view == null || !threadLoaded) return;
+        view.post(() -> {
+            if (!isResumed() || !getUserVisibleHint() || getView() == null || getChildFragmentManager().isStateSaved()
+                    || !PendingReply.take(boardName, threadId)
+                    || getChildFragmentManager().findFragmentByTag(threadReplyFragmentTag) != null) return;
+            replyTo(threadId);
+        });
+    }
+
+    private void replyTo(long postId) {
+        replyComment = ">>" + postId + "\n";
+        replyIsQuote = false;
+        showPostFragment();
     }
 
     private void showPostFragment() {
@@ -847,9 +891,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             }
 
             final Bundle args;
-            if (postState == null || createNewPostFragment) {
-                createNewPostFragment = false;
-
+            // Written earlier, maybe on another visit to this thread.
+            final Bundle draft = ReplyDrafts.find(boardName, threadId);
+            if (draft == null) {
                 args = new Bundle();
                 args.putLong(Extras.EXTRAS_THREAD_ID, threadId);
                 args.putString(Extras.EXTRAS_BOARD_NAME, boardName);
@@ -857,11 +901,12 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 args.putInt(Extras.EXTRAS_THREAD_SIZE, threadSize);
 
             } else {
-                args = postState;
+                args = draft;
             }
 
             if (!TextUtils.isEmpty(replyComment)) {
                 args.putString(Extras.EXTRAS_POST_REPLY, replyComment);
+                if (replyIsQuote) args.putBoolean(PostFragment.EXTRA_TEXT_TOUCHED, true);
                 replyComment = null;
             }
 
@@ -898,6 +943,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
 
             @Override
             public void onSuccess(final String postId) {
+                ReplyDrafts.forget(boardName, threadId);
                 try {
                     Log.i(LOG_TAG, "Post ID: " + postId);
 
@@ -912,10 +958,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                     ft.remove(postFragment);
                     ft.commit();
 
-                    createNewPostFragment = true;
                     postFragment = null;
                     replyComment = null;
-                    postState = null;
                 } catch (Exception e) {
                     Log.e(LOG_TAG, "Error creating post", e);
                 }
@@ -937,22 +981,25 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             @Override
             public void onDismiss() {
                 if (postFragment != null) {
-                    postState = postFragment.saveState();
+                    final Bundle form = postFragment.saveState();
+                    if (postFragment.isUntouched()) {
+                        ReplyDrafts.forget(boardName, threadId);
+                    } else {
+                        ReplyDrafts.keep(boardName, threadId, form);
+                    }
                 }
             }
 
             @Override
             public void onCanceled() {
+                ReplyDrafts.forget(boardName, threadId);
                 if (getActivity() != null && postFragment != null) {
-                    final FragmentTransaction ft = getChildFragmentManager().beginTransaction();
-                    postFragment.dismiss();
-                    ft.remove(postFragment);
-                    ft.commit();
-
-                    createNewPostFragment = true;
+                    // Closing a form that is still known here would keep it for next time.
+                    final PostFragment form = postFragment;
                     postFragment = null;
                     replyComment = null;
-                    postState = null;
+                    form.dismiss();
+                    getChildFragmentManager().beginTransaction().remove(form).commit();
                 }
             }
         };
@@ -995,8 +1042,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         outState.putInt(Extras.LOADER_ID, loaderId);
         outState.putBoolean(Extras.EXTRAS_STICKY_AUTO_REFRESH, stickyAutoRefresh);
 
-        if (postState != null) {
-            outState.putBundle(Extras.EXTRAS_POST_STATE, postState);
+        final Bundle form = ReplyDrafts.find(boardName, threadId);
+        if (form != null) {
+            outState.putBundle(Extras.EXTRAS_POST_STATE, form);
         }
 
         final int topPosition = topVisiblePosition();
@@ -1042,9 +1090,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private void setupRepliesDialog() {
         threadListAdapter.setOnReplyMenuClickListener(new ReplyMenuClickListener() {
             @Override
-            public void onReply(View view, long threadId) {
-                replyComment = ">>" + threadId + "\n";
-                showPostFragment();
+            public void onReply(View view, long postId) {
+                replyTo(postId);
             }
 
             @Override
@@ -1058,6 +1105,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         quote = quote.replace("\n", "\n>");
                     }
                     replyComment = ">>" + post.getNo() + "\n" + quote + "\n";
+                    replyIsQuote = true;
                 }
                 showPostFragment();
             }
@@ -1071,6 +1119,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                         quote = quote.replace("\n", "\n>");
                     }
                     replyComment = ">>" + post.getNo() + "\n" + quote + "\n";
+                    replyIsQuote = true;
                 }
 
                 showPostFragment();
@@ -1178,9 +1227,13 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         Log.e(LOG_TAG, "Error: " + error.getLocalizedMessage(), error);
 
         showContent();
+        siteCheck.onError(error);
 
         if (messageText != null) {
             messageText.setText(NetworkErrorMessage.resourceFor(error));
+            if (Sites.of(boardName) != Sites.FOURCHAN) {
+                messageText.setOnClickListener(view -> siteCheck.open());
+            }
         } else if (getActivity() != null) {
             Toast.makeText(getActivity(), NetworkErrorMessage.resourceFor(error), Toast.LENGTH_SHORT).show();
 //            return;
@@ -1212,7 +1265,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             // Even errors normally considered permanent can be caused by stale intermediary
             // state. Keep a manual refresh available so a failed tab never becomes a dead end.
             retryMessageButton.setVisibility(View.VISIBLE);
-            retryMessageButton.setOnClickListener(view -> refresh(true));
+            retryMessageButton.setOnClickListener(view -> {
+                if (!siteCheck.open()) refresh(true);
+            });
         }
 
         if (ThreadRefresher.isGone(error)) {
@@ -1231,6 +1286,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     }
 
     private void hideErrorMessage() {
+        siteCheck.onLoaded();
         if (messageContainer != null) {
             messageContainer.setVisibility(View.GONE);
         }
@@ -1253,6 +1309,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         super.onResume();
 
         fetchIfPending();
+        siteCheck.onShown(false);
+        openPendingReply();
         RefreshScheduler2.addThread(boardName, threadId);
     }
 
@@ -1339,7 +1397,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             RefreshScheduler2.removeThread(boardName, threadId);
 //            RefreshScheduler.getInstance().removeThread(boardName, threadId);
         }
-        OpenThreads.closed(threadId, isRemoving() || requireActivity().isFinishing());
+        OpenThreads.closed(boardName, threadId, isRemoving() || requireActivity().isFinishing());
 
         if (threadListAdapter != null) {
             threadListAdapter.setOnFilterUpdateCallback(null);
@@ -1369,6 +1427,10 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     @Override
     public void setUserVisibleHint(boolean isVisibleToUser) {
         super.setUserVisibleHint(isVisibleToUser);
+        if (isVisibleToUser) {
+            siteCheck.onShown(true);
+            openPendingReply();
+        }
 
         if (getActivity() != null) {
             if (toolbar == null) {
@@ -1463,7 +1525,7 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                                     final String thread;
                                     final OutsideLink link = new OutsideLink();
 
-                                    link.setBoardName(board);
+                                    link.setBoardName(BoardName.of(board, BoardName.siteId(boardName)));
 
                                     if (params.length > 2) {
                                         thread = params[2];

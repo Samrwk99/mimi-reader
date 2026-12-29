@@ -72,6 +72,9 @@ public class HttpClientFactory {
     private OkHttpClient galleryClient;
     private SharedPrefsCookiePersistor cookiePersistor;
     private final ApiRequestLimiter apiRequestLimiter = new ApiRequestLimiter();
+    private final SiteRequestLimiter siteRequestLimiter = new SiteRequestLimiter();
+    private final WebIdentity webIdentity = new WebIdentity();
+    private final BrowserRoute browserRoute = new BrowserRoute();
     private final MediaRateLimitInterceptor mediaRateLimiter = new MediaRateLimitInterceptor();
 
     private String defaultUserAgent;
@@ -118,7 +121,9 @@ public class HttpClientFactory {
                 .readTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .callTimeout(API_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .addNetworkInterceptor(apiRequestLimiter);
+                .addNetworkInterceptor(apiRequestLimiter)
+                .addInterceptor(siteRequestLimiter)
+                .addInterceptor(browserRoute);
 
         final OkHttpClient.Builder downloadBuilder = commonBuilder(jar)
                 .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -127,7 +132,8 @@ public class HttpClientFactory {
                 .callTimeout(0, TimeUnit.SECONDS)
                 // Only GETs use this client, so replacing a stale pooled connection is safe.
                 .retryOnConnectionFailure(true)
-                .addInterceptor(mediaRateLimiter);
+                .addInterceptor(mediaRateLimiter)
+                .addInterceptor(browserRoute);
 
 //        try {
 //            SSLSocketFactory sslSocketFactory = (SSLSocketFactory) SSLSocketFactory.getDefault();
@@ -150,11 +156,13 @@ public class HttpClientFactory {
         // timeouts, so neither a long video nor a stalled thumbnail holds up the rest.
         final Dispatcher imageDispatcher = new Dispatcher();
         imageDispatcher.setMaxRequestsPerHost(MAX_IMAGE_REQUESTS_PER_HOST);
-        imageClient = downloadClient.newBuilder()
+        final OkHttpClient.Builder imageBuilder = downloadClient.newBuilder()
                 .dispatcher(imageDispatcher)
                 .connectTimeout(IMAGE_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .readTimeout(IMAGE_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .build();
+                .readTimeout(IMAGE_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        // First in line, so that each try waits its turn like any other request.
+        imageBuilder.interceptors().add(0, new ThumbnailEndings());
+        imageClient = imageBuilder.build();
         galleryClient = downloadClient.newBuilder()
                 .connectTimeout(GALLERY_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(GALLERY_IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -163,10 +171,12 @@ public class HttpClientFactory {
 
     private OkHttpClient.Builder commonBuilder(PersistentCookieJar jar) {
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
-                .cookieJar(jar)
+                .cookieJar(new WebCookies(jar))
                 .connectionPool(new ConnectionPool(5, IDLE_CONNECTION_SECONDS, TimeUnit.SECONDS))
                 .retryOnConnectionFailure(false)
-                .addNetworkInterceptor(headerInterceptor());
+                .addNetworkInterceptor(headerInterceptor())
+                .addNetworkInterceptor(webIdentity)
+                .addNetworkInterceptor(new HttpsRedirects());
 
         if (BuildConfig.DEBUG) {
             builder.addNetworkInterceptor(loggingInterceptor());

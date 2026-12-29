@@ -16,6 +16,7 @@
 
 package com.emogoth.android.phone.mimi.fragment;
 
+import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -23,18 +24,25 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.MimeTypeMap;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ViewSwitcher;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.widget.AppCompatAutoCompleteTextView;
@@ -46,6 +54,8 @@ import androidx.documentfile.provider.DocumentFile;
 import androidx.lifecycle.ViewModelProvider;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
+import android.widget.Button;
+import android.widget.EditText;
 import android.widget.TextView;
 import androidx.preference.PreferenceManager;
 import com.emogoth.android.phone.mimi.fourchan.PostingProtocol;
@@ -54,6 +64,7 @@ import io.reactivex.Single;
 
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.MimiActivity;
+import com.emogoth.android.phone.mimi.activity.SiteWindowActivity;
 import com.emogoth.android.phone.mimi.adapter.PostOptionAdapter;
 import com.emogoth.android.phone.mimi.app.MimiApplication;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
@@ -62,14 +73,37 @@ import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.db.PostOptionTableConnection;
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection;
 import com.emogoth.android.phone.mimi.dialog.CaptchaDialog;
-import com.emogoth.android.phone.mimi.fourchan.FourChanConnector;
+import com.emogoth.android.phone.mimi.dialog.SiteCaptchaDialog;
+import com.emogoth.android.phone.mimi.dialog.SitePostDialog;
+import com.emogoth.android.phone.mimi.site.AddedSite;
+import com.emogoth.android.phone.mimi.site.BoardName;
+import com.emogoth.android.phone.mimi.site.Site;
+import com.emogoth.android.phone.mimi.site.SiteChecks;
+import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.site.engine.BrowserCheckException;
+import com.emogoth.android.phone.mimi.site.engine.CaptchaWantedException;
+import com.emogoth.android.phone.mimi.site.engine.Captcha;
+import com.emogoth.android.phone.mimi.site.engine.CaptchaAnswer;
+import com.emogoth.android.phone.mimi.site.engine.Draft;
+import com.emogoth.android.phone.mimi.site.engine.EngineType;
+import com.emogoth.android.phone.mimi.site.engine.PostRefusedException;
+import com.bumptech.glide.Glide;
+import com.emogoth.android.phone.mimi.site.engine.SiteEngine;
+import com.emogoth.android.phone.mimi.site.engine.SitePageNeededException;
+import com.emogoth.android.phone.mimi.util.MimiPrefs;
+import com.emogoth.android.phone.mimi.util.QuietPost;
+import com.emogoth.android.phone.mimi.util.SiteForm;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
+import com.emogoth.android.phone.mimi.util.KeyboardSpace;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.ResourceUtils;
 import com.emogoth.android.phone.mimi.util.RxUtil;
 import com.emogoth.android.phone.mimi.view.IconTextView;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.mimireader.chanlib.ChanConnector;
 import com.mimireader.chanlib.models.ChanPost;
 
@@ -95,6 +129,7 @@ public class PostFragment extends BottomSheetDialogFragment {
     private static final String EXTRA_SUBJECT = "subject";
     private static final String EXTRA_EMAIL = "email";
     private static final String EXTRA_FILE = "file";
+    private static final String EXTRA_MORE_FILES = "more_files";
 
     public static final int PICK_IMAGE = 2;
     private static final String CAPTCHA_DIALOG_TAG = "captcha_dialog";
@@ -122,6 +157,23 @@ public class PostFragment extends BottomSheetDialogFragment {
     private PostingProtocol.Answer captchaAnswer;
     private PostSubmissionViewModel submission;
     private TextView postError;
+    private Button openSitePage;
+    // After a check on the site's page, sending is still up to the user.
+    private final ActivityResultLauncher<Intent> siteCheck = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() != Activity.RESULT_OK || openSitePage == null) return;
+                openSitePage.setVisibility(View.GONE);
+                showPostError(getString(R.string.site_send_again));
+            });
+    // The form can also be sent from the site's own page, which says what became of it.
+    private final ActivityResultLauncher<Intent> siteForm = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                final Intent page = result.getData();
+                onSitePageClosed(page == null ? 0 : page.getLongExtra(SiteWindowActivity.EXTRA_THREAD, 0),
+                        page == null ? 0 : page.getLongExtra(SiteWindowActivity.EXTRA_POST, 0),
+                        page != null && page.getBooleanExtra(SiteWindowActivity.EXTRA_TRIED, false));
+            });
+    private Disposable siteQuestion;
     private ImageView attachedImage;
     private PostListener postListener;
     private boolean isNewPost = false;
@@ -131,6 +183,12 @@ public class PostFragment extends BottomSheetDialogFragment {
     private AppCompatTextView attachImageButton;
     private AppCompatTextView sageButton;
     private boolean formCleared = false;
+
+    /** Tells that the text is worth keeping even when the user closes the form without typing. */
+    static final String EXTRA_TEXT_TOUCHED = "post_text_touched";
+    private static final String FOUR_CHAN = "4chan.org";
+    // Until the user changes it, the text is only what "Reply" put there.
+    private boolean textTouched = false;
     private View sendButton;
     private View cancelButton;
     private AppCompatSpinner flagSelector;
@@ -145,6 +203,10 @@ public class PostFragment extends BottomSheetDialogFragment {
     private String spoilerValue = null;
 
     private String imagePath;
+    // Added sites can take several files in one post. These come after the first one.
+    private final ArrayList<String> morePaths = new ArrayList<>();
+    private LinearLayout moreFiles;
+    private TextView addFileButton;
     private Uri imageUri;
 
     @Override
@@ -158,6 +220,22 @@ public class PostFragment extends BottomSheetDialogFragment {
                         result.getString("challenge"), result.getString("response"), result.getLong("expiresAt"));
                 startPostCall();
             } catch (Exception error) { showPostError(getString(R.string.captcha_not_ready)); }
+        });
+        getChildFragmentManager().setFragmentResultListener(SitePostDialog.RESULT, this, (key, result) -> {
+            getChildFragmentManager().clearFragmentResult(SitePostDialog.RESULT);
+            if (result.getBoolean(SitePostDialog.RESULT_FULL_PAGE)) openFormPage();
+            else onSitePageClosed(result.getLong(SitePostDialog.RESULT_THREAD), result.getLong(SitePostDialog.RESULT_POST),
+                    result.getBoolean(SitePostDialog.RESULT_TRIED));
+        });
+        getChildFragmentManager().setFragmentResultListener(SiteCaptchaDialog.RESULT, this, (key, result) -> {
+            getChildFragmentManager().clearFragmentResult(SiteCaptchaDialog.RESULT);
+            if (result.getBoolean(SiteCaptchaDialog.RESULT_AGAIN)) {
+                askSite(null);
+            } else {
+                final List<String> values = result.getStringArrayList(SiteCaptchaDialog.RESULT_VALUES);
+                final String id = result.getString(SiteCaptchaDialog.RESULT_ID);
+                sendToSite(new CaptchaAnswer(id == null ? "" : id, values == null ? new ArrayList<>() : values));
+            }
         });
     }
 
@@ -216,7 +294,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         }
 
         spoilerSelection = v.findViewById(R.id.spoiler_selection);
-        if ("a".equals(boardName) || "lit".equals(boardName)) {
+        if ("a".equals(boardName) || "lit".equals(boardName) || Sites.of(boardName).getHasSpoilers()) {
             spoilerSelection.setVisibility(View.VISIBLE);
             spoilerSelection.setOnCheckedChangeListener((compoundButton, checked) -> spoilerValue = checked ? "on" : null);
             spoilerSelection.setChecked("on".equals(spoilerValue));
@@ -298,16 +376,48 @@ public class PostFragment extends BottomSheetDialogFragment {
         }));
 
         commentField.requestFocus();
+        final Window window = getDialog() == null ? null : getDialog().getWindow();
+        if (window != null) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            // The sheet isn't there yet, and the space around it is what counts.
+            view.post(() -> {
+                final View area = getDialog() == null ? null : getDialog().findViewById(com.google.android.material.R.id.coordinator);
+                if (area != null) view.getViewTreeObserver().addOnPreDrawListener(new KeyboardSpace(view, area, this::showCursor));
+            });
+        }
 
         if (!TextUtils.isEmpty(comment)) {
             commentField.setText(comment);
             commentField.setSelection(comment.length());
         }
+        commentField.addTextChangedListener(new TextWatcher() {
+            private String replaced = "";
+
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {
+                replaced = text.subSequence(start, start + count).toString();
+            }
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {
+                // Keyboards sometimes put the same word back by themselves.
+                if (!replaced.contentEquals(text.subSequence(start, start + count))) textTouched = true;
+            }
+
+            @Override
+            public void afterTextChanged(Editable text) {}
+        });
 
         attachedImage = view.findViewById(R.id.attached_image);
 
         clearImage = view.findViewById(R.id.clear_image);
         clearImage.setOnClickListener(v -> {
+            if (!morePaths.isEmpty()) {
+                deleteTemporaryAttachment(imagePath);
+                imagePath = morePaths.remove(0);
+                showAttachments();
+                return;
+            }
             cleanUpTempImage();
             clearAttachedImage();
         });
@@ -318,11 +428,24 @@ public class PostFragment extends BottomSheetDialogFragment {
         attachImageButton = view.findViewById(R.id.attach_image_button);
         attachImageButton.setOnClickListener(v -> pickImage());
         if (!TextUtils.isEmpty(imagePath) && new File(imagePath).isFile()) {
-            attachedImage.setImageURI(Uri.fromFile(new File(imagePath)));
+            if (!takesSeveralFiles()) attachedImage.setImageURI(Uri.fromFile(new File(imagePath)));
             attachedImageContainer.setVisibility(View.VISIBLE);
             attachImageButton.setVisibility(View.GONE);
         }
+        moreFiles = view.findViewById(R.id.more_files);
+        addFileButton = view.findViewById(R.id.add_file_button);
+        addFileButton.setOnClickListener(v -> pickImage());
+        if (takesSeveralFiles()) {
+            attachImageButton.setText(R.string.attach_files);
+            showAttachments();
+        }
         postError = view.findViewById(R.id.post_error);
+        openSitePage = view.findViewById(R.id.open_site_page);
+        if (MimiPrefs.alwaysOfferSitePage(requireContext())) {
+            final View openFormPage = view.findViewById(R.id.open_form_page);
+            openFormPage.setVisibility(View.VISIBLE);
+            openFormPage.setOnClickListener(v -> openFormPage());
+        }
         submission = new ViewModelProvider(this).get(PostSubmissionViewModel.class);
         if (savedInstanceState != null && savedInstanceState.getBoolean("post_sending")
                 && !submission.isSending() && submission.getState().getValue().receipt == null) {
@@ -336,7 +459,26 @@ public class PostFragment extends BottomSheetDialogFragment {
             } else if (state.error != null) {
                 submission.consume();
                 captchaAnswer = null;
+                if (state.error instanceof CaptchaWantedException) {
+                    // Nothing was sent. Asked after this, because the form is still being updated here.
+                    final String wanted = state.error.getLocalizedMessage();
+                    showPostError(wanted);
+                    if (postListener != null) postListener.onError(state.error);
+                    view.post(() -> askSite(wanted));
+                    return;
+                }
+                if (state.error instanceof SitePageNeededException) {
+                    if (postListener != null) postListener.onError(state.error);
+                    final boolean ownFormOnly = ((SitePageNeededException) state.error).getOwnFormOnly();
+                    view.post(() -> {
+                        if (!isAdded() || addedSite() == null) return;
+                        if (ownFormOnly) showSitePanel(); else showSitePage();
+                    });
+                    return;
+                }
                 showPostError(getString(R.string.post_attempt_failed, state.error.getLocalizedMessage()));
+                offerSitePage(state.error);
+                explainFailure(state.error);
                 if (postListener != null) postListener.onError(state.error);
             }
         });
@@ -352,6 +494,12 @@ public class PostFragment extends BottomSheetDialogFragment {
             String[] mimetypes = {"image/*", "video/*"};
             intent.putExtra(Intent.EXTRA_MIME_TYPES, mimetypes);
         }
+        if (addedSite() != null) {
+            // What else is allowed differs from board to board, and the site says so when it isn't.
+            intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                    new String[]{"image/*", "video/*", "audio/*", "application/pdf"});
+        }
+        if (takesSeveralFiles()) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
 
         if (getActivity() != null && getActivity() instanceof MimiActivity) {
             startActivityForResult(Intent.createChooser(intent, getString(R.string.select_picture)), PICK_IMAGE);
@@ -363,7 +511,80 @@ public class PostFragment extends BottomSheetDialogFragment {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
+    /** Every added site but Futaba's lets one post have several files. */
+    private boolean takesSeveralFiles() {
+        final AddedSite site = addedSite();
+        return site != null && site.getConfig().getEngine() != EngineType.FUTABA;
+    }
+
+    /** Shows the first file as before, with any others in a list under it. */
+    private void showAttachments() {
+        if (moreFiles == null || !isAdded()) return;
+        final boolean attached = !TextUtils.isEmpty(imagePath) && new File(imagePath).isFile();
+        if (attached) showPreview(attachedImage, imagePath);
+        attachedImageContainer.setVisibility(attached ? View.VISIBLE : View.GONE);
+        attachImageButton.setVisibility(attached ? View.GONE : View.VISIBLE);
+        addFileButton.setVisibility(attached && takesSeveralFiles() ? View.VISIBLE : View.GONE);
+        moreFiles.removeAllViews();
+        for (String path : morePaths) {
+            final View row = getLayoutInflater().inflate(R.layout.attached_file_row, moreFiles, false);
+            final String fileName = new File(path).getName();
+            showPreview(row.findViewById(R.id.file_preview), path);
+            ((TextView) row.findViewById(R.id.file_title)).setText(fileName);
+            final View remove = row.findViewById(R.id.file_remove);
+            remove.setContentDescription(getString(R.string.remove_file, fileName));
+            remove.setOnClickListener(v -> {
+                deleteTemporaryAttachment(path);
+                morePaths.remove(path);
+                showAttachments();
+            });
+            moreFiles.addView(row);
+        }
+        moreFiles.setVisibility(morePaths.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** Glide reads only as much as fits the view, and takes a frame from a video. */
+    private void showPreview(ImageView view, String path) {
+        Glide.with(this).load(new File(path)).error(R.drawable.placeholder_image).into(view);
+    }
+
+    private void attachSeveral(Intent data) {
+        final List<Uri> picked = new ArrayList<>();
+        final android.content.ClipData clip = data.getClipData();
+        for (int i = 0; clip != null && i < clip.getItemCount(); i++) picked.add(clip.getItemAt(i).getUri());
+        if (picked.isEmpty() && data.getData() != null) picked.add(data.getData());
+        boolean failed = false;
+        for (Uri uri : picked) {
+            final String before = imagePath;
+            try {
+                copyDocumentFileLocally(uri);
+                if (!TextUtils.isEmpty(before) && !before.equals(imagePath)) {
+                    morePaths.add(imagePath);
+                    imagePath = before;
+                }
+            } catch (Exception e) {
+                imagePath = before;
+                failed = true;
+            }
+        }
+        if (failed) showPostError(getString(R.string.post_attempt_failed, "Could not read attachment"));
+        showAttachments();
+    }
+
+    private List<File> attachedFiles() {
+        final List<File> files = new ArrayList<>();
+        if (!TextUtils.isEmpty(imagePath)) files.add(new File(imagePath));
+        for (String path : morePaths) files.add(new File(path));
+        return files;
+    }
+
     private void clearAttachedImage() {
+        morePaths.clear();
+        if (moreFiles != null) {
+            moreFiles.removeAllViews();
+            moreFiles.setVisibility(View.GONE);
+            addFileButton.setVisibility(View.GONE);
+        }
         imagePath = null;
         attachedImageContainer.setVisibility(View.GONE);
         attachImageButton.setVisibility(View.VISIBLE);
@@ -408,6 +629,7 @@ public class PostFragment extends BottomSheetDialogFragment {
 
     public void cleanUpTempImage() {
         deleteTemporaryAttachment(imagePath);
+        for (String path : morePaths) deleteTemporaryAttachment(path);
     }
 
     private void deleteTemporaryAttachment(String path) {
@@ -444,19 +666,23 @@ public class PostFragment extends BottomSheetDialogFragment {
                 }, error -> Log.w(LOG_TAG, "Could not record posted ID locally"));
     }
 
-    private void post() {
-        Map<String, Object> params = new HashMap<>();
-        if (!TextUtils.isEmpty(name)) params.put("name", name);
-        if (!TextUtils.isEmpty(email)) params.put("email", email);
-        if (!TextUtils.isEmpty(subject)) params.put("sub", subject);
-        params.put("com", comment == null ? "" : comment);
+    private String deletePassword() {
         android.content.SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
         String password = prefs.getString("posting_delete_password", null);
         if (password == null) {
             password = java.util.UUID.randomUUID().toString();
             prefs.edit().putString("posting_delete_password", password).apply();
         }
-        params.put("pwd", password);
+        return password;
+    }
+
+    private void post() {
+        Map<String, Object> params = new HashMap<>();
+        if (!TextUtils.isEmpty(name)) params.put("name", name);
+        if (!TextUtils.isEmpty(email)) params.put("email", email);
+        if (!TextUtils.isEmpty(subject)) params.put("sub", subject);
+        params.put("com", comment == null ? "" : comment);
+        params.put("pwd", deletePassword());
         params.put("mode", "regist");
         if (selectedFlag != null) params.put("flag", selectedFlag);
         if (spoilerValue != null) params.put("spoiler", spoilerValue);
@@ -465,11 +691,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         captchaAnswer = null; // One explicit submission only; never reuse after an uncertain result.
         if (!TextUtils.isEmpty(imagePath)) params.put("upfile", new File(imagePath));
         PostingProtocol.board(boardName);
-        ChanConnector connector = new FourChanConnector.Builder()
-                .setEndpoint(FourChanConnector.getDefaultEndpoint())
-                .setPostEndpoint(FourChanConnector.getDefaultPostEndpoint())
-                .setClient(createPostingClient())
-                .build();
+        ChanConnector connector = Sites.of(boardName).connector(createPostingClient());
         submission.submit(Single.defer(() -> connector.post(boardName, params)).map(PostingProtocol::parseResponse));
     }
 
@@ -483,9 +705,17 @@ public class PostFragment extends BottomSheetDialogFragment {
         return CaptchaDialog.newInstance(board, thread);
     }
 
+    /** The form just got smaller or larger, which can leave the line being typed out of sight. */
+    private void showCursor() {
+        final View typing = getView() == null ? null : getView().findFocus();
+        if (typing instanceof EditText) ((EditText) typing).bringPointIntoView(((EditText) typing).getSelectionStart());
+    }
+
     private void setSending(boolean sending) {
         setCancelable(!sending);
         if (getView() != null) setEnabledRecursively(getView(), !sending);
+        // An icon looks the same when it can't be tapped, so this one is faded.
+        if (sendButton != null) sendButton.setAlpha(sending ? 0.3f : 1f);
     }
 
     private void setEnabledRecursively(View view, boolean enabled) {
@@ -517,6 +747,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         comment = null;
         subject = null;
         email = null;
+        textTouched = false;
 
         clearAttachedImage();
     }
@@ -530,6 +761,10 @@ public class PostFragment extends BottomSheetDialogFragment {
         // each other when a child CAPTCHA window takes focus on Android 10.
         // The sheet's own content still determines the visible form height.
         getDialog().getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        // In one piece above the keyboard, however long the text gets.
+        final BottomSheetBehavior<?> sheet = ((BottomSheetDialog) getDialog()).getBehavior();
+        sheet.setSkipCollapsed(true);
+        sheet.setState(BottomSheetBehavior.STATE_EXPANDED);
 
         if (MimiUtil.getInstance().isLoggedIn()) {
             disableCaptcha();
@@ -561,6 +796,12 @@ public class PostFragment extends BottomSheetDialogFragment {
     }
 
     @Override
+    public void onDestroyView() {
+        RxUtil.safeUnsubscribe(siteQuestion);
+        super.onDestroyView();
+    }
+
+    @Override
     public void onSaveInstanceState(Bundle outState) {
         saveFormData();
         outState.putBoolean("post_sending", submission != null && submission.isSending());
@@ -572,16 +813,26 @@ public class PostFragment extends BottomSheetDialogFragment {
         outState.putInt(Extras.EXTRAS_THREAD_SIZE, threadSize);
 
         outState.putString(Extras.EXTRAS_POST_COMMENT, comment);
+        outState.putBoolean(EXTRA_TEXT_TOUCHED, textTouched);
         outState.putString(EXTRA_SUBJECT, subject);
         outState.putString(EXTRA_EMAIL, email);
         outState.putString(EXTRA_NAME, name);
         outState.putString(EXTRA_FILE, imagePath);
+        outState.putStringArrayList(EXTRA_MORE_FILES, new ArrayList<>(morePaths));
 
         outState.putBoolean(Extras.EXTRAS_POST_NEW, isNewPost);
 
         super.onSaveInstanceState(outState);
     }
 
+    /** The user has set nothing here, so there is nothing to keep for next time. */
+    public boolean isUntouched() {
+        return !textTouched && TextUtils.isEmpty(name) && TextUtils.isEmpty(email) && TextUtils.isEmpty(subject)
+                && TextUtils.isEmpty(imagePath) && spoilerValue == null
+                && (TextUtils.isEmpty(selectedFlag) || "0".equals(selectedFlag));
+    }
+
+    /** For the next time the form is opened. Text that only "Reply" put there isn't part of it. */
     public Bundle saveState() {
         saveFormData();
 
@@ -591,11 +842,13 @@ public class PostFragment extends BottomSheetDialogFragment {
         state.putString(Extras.EXTRAS_BOARD_TITLE, boardTitle);
         state.putInt(Extras.EXTRAS_THREAD_SIZE, threadSize);
 
-        state.putString(Extras.EXTRAS_POST_COMMENT, comment);
+        state.putString(Extras.EXTRAS_POST_COMMENT, textTouched ? comment : "");
+        state.putBoolean(EXTRA_TEXT_TOUCHED, textTouched);
         state.putString(EXTRA_SUBJECT, subject);
         state.putString(EXTRA_EMAIL, email);
         state.putString(EXTRA_NAME, name);
         state.putString(EXTRA_FILE, imagePath);
+        state.putStringArrayList(EXTRA_MORE_FILES, new ArrayList<>(morePaths));
 
         state.putString("post_flag", selectedFlag);
         state.putString("post_spoiler", spoilerValue);
@@ -619,6 +872,7 @@ public class PostFragment extends BottomSheetDialogFragment {
         threadSize = bundle.getInt(Extras.EXTRAS_THREAD_SIZE, 0);
 
         this.comment = bundle.getString(Extras.EXTRAS_POST_COMMENT, "");
+        textTouched = bundle.getBoolean(EXTRA_TEXT_TOUCHED, !TextUtils.isEmpty(this.comment));
 
         if (bundle.containsKey(Extras.EXTRAS_POST_REPLY)) {
             String replyText = bundle.getString(Extras.EXTRAS_POST_REPLY);
@@ -637,12 +891,19 @@ public class PostFragment extends BottomSheetDialogFragment {
         selectedFlag = bundle.getString("post_flag");
         spoilerValue = bundle.getString("post_spoiler");
         imagePath = bundle.getString(EXTRA_FILE, null);
+        morePaths.clear();
+        final List<String> saved = bundle.getStringArrayList(EXTRA_MORE_FILES);
+        if (saved != null) morePaths.addAll(saved);
     }
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == PICK_IMAGE && resultCode == android.app.Activity.RESULT_OK && data != null) {
+            if (takesSeveralFiles()) {
+                attachSeveral(data);
+                return;
+            }
             imageUri = data.getData();
 
             final String previousImage = imagePath;
@@ -776,6 +1037,12 @@ public class PostFragment extends BottomSheetDialogFragment {
         if (TextUtils.isEmpty(comment) && TextUtils.isEmpty(imagePath)) {
             showPostError(getString(R.string.post_empty)); return;
         }
+        // If it doesn't go through, the text has to be there again.
+        textTouched = true;
+        if (addedSite() != null) {
+            askSite(null);
+            return;
+        }
         if (captchaRequired) {
             if (getChildFragmentManager().findFragmentByTag(CAPTCHA_DIALOG_TAG) != null) return;
             try {
@@ -788,6 +1055,230 @@ public class PostFragment extends BottomSheetDialogFragment {
                         .show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
             } catch (Exception error) { showPostError(getString(R.string.captcha_not_ready)); }
         } else startPostCall();
+    }
+
+    /** Null on 4chan, which keeps its own way of posting. */
+    private AddedSite addedSite() {
+        final Site site = Sites.of(boardName);
+        return site instanceof AddedSite ? (AddedSite) site : null;
+    }
+
+    /**
+     * Finds out what the site wants before a post, shows it, and then sends. The refusal is what the
+     * site said to the last try, when that is why it is asked again.
+     */
+    private void askSite(@Nullable String refusal) {
+        final AddedSite site = addedSite();
+        if (site == null || submission == null || submission.isSending() || !isAdded()) return;
+        InputMethodManager input = (InputMethodManager) requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (input != null) input.hideSoftInputFromWindow(commentField.getWindowToken(), 0);
+        openSitePage.setVisibility(View.GONE);
+        showPostError(getString(R.string.site_preparing_post));
+        setSending(true);
+        final String board = BoardName.path(boardName);
+        final long thread = isNewPost ? 0 : threadId;
+        RxUtil.safeUnsubscribe(siteQuestion);
+        final int fileCount = attachedFiles().size();
+        siteQuestion = Single.fromCallable(() -> {
+                    final SiteEngine engine = site.engine(HttpClientFactory.getInstance().getClient());
+                    final Captcha captcha = engine.captcha(board, thread);
+                    // Said now, so no captcha is solved for a post the board can't take.
+                    final String problem = captcha instanceof Captcha.Page ? null : engine.fileProblem(board, thread, fileCount);
+                    if (problem != null) throw new PostRefusedException(problem, null);
+                    return captcha;
+                })
+                .compose(DatabaseUtils.applySingleSchedulers())
+                .subscribe(captcha -> showSiteQuestion(captcha, refusal), error -> {
+                    setSending(false);
+                    showPostError(getString(R.string.post_attempt_failed, error.getLocalizedMessage()));
+                    offerSitePage(error);
+                    explainFailure(error);
+                });
+    }
+
+    private void showSiteQuestion(Captcha captcha, @Nullable String refusal) {
+        setSending(false);
+        if (!isAdded()) return;
+        if (getChildFragmentManager().isStateSaved()) {
+            // The app went to the background in the meantime, where nothing can be shown.
+            showPostError(getString(R.string.site_send_again));
+            return;
+        }
+        postError.setVisibility(View.GONE);
+        if (captcha instanceof Captcha.Page) {
+            final AddedSite site = addedSite();
+            if (site != null && (((Captcha.Page) captcha).getOwnFormOnly() || QuietPost.takesOwnFormOnly(site.getId()))) {
+                showSitePanel();
+            } else if (refusal == null && site != null && canSendQuietly(site)) {
+                sendQuietly(site);
+            } else {
+                showSitePage();
+            }
+            return;
+        }
+        final SiteCaptchaDialog dialog = SiteCaptchaDialog.create(captcha, refusal);
+        if (dialog == null && refusal != null) {
+            // It would only refuse again.
+            showPostError(getString(R.string.post_attempt_failed, refusal));
+            offerSitePage(null);
+        } else if (dialog == null) {
+            sendToSite(null);
+        } else {
+            dialog.show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
+        }
+    }
+
+    /** The page of a vichan site may turn out to ask for nothing, so that is tried first, unless it already did ask. */
+    private static boolean canSendQuietly(AddedSite site) {
+        return site.getConfig().getEngine() == EngineType.VICHAN && !QuietPost.wasTurnedDown(site.getId());
+    }
+
+    /** Sends the site's own form without showing it. When the site does ask for something, the user gets to see it. */
+    private void sendQuietly(AddedSite site) {
+        if (submission == null || submission.isSending()) return;
+        saveFormData();
+        final List<File> files = attachedFiles();
+        final String page = site.formUrl(boardName, isNewPost ? 0 : threadId);
+        final SiteForm form = new SiteForm(draft(files), site.getId());
+        showPostError(getString(R.string.site_sending_page));
+        final ViewGroup screen = requireActivity().findViewById(android.R.id.content);
+        submission.submit(Single.fromCallable(() -> new QuietPost(form, page, screen).send()));
+        if (postListener != null) postListener.onStartPost();
+    }
+
+    /** The site's own form in a small window. The user's tap on its button is what the site wants to see. */
+    private void showSitePanel() {
+        final AddedSite site = addedSite();
+        if (site == null || !isAdded() || getChildFragmentManager().findFragmentByTag(CAPTCHA_DIALOG_TAG) != null) return;
+        if (getChildFragmentManager().isStateSaved()) {
+            showPostError(getString(R.string.site_send_again));
+            return;
+        }
+        saveFormData();
+        postError.setVisibility(View.GONE);
+        SitePostDialog.create(site.getId(), site.formUrl(boardName, isNewPost ? 0 : threadId), draft(attachedFiles()))
+                .show(getChildFragmentManager(), CAPTCHA_DIALOG_TAG);
+    }
+
+    /** Back from the site's own form. Without a number the site may still have taken the post, if it was sent. */
+    private void onSitePageClosed(long thread, long post, boolean tried) {
+        if (submission == null || openSitePage == null || !isAdded()) return;
+        if (post > 0) {
+            openSitePage.setVisibility(View.GONE);
+            submission.submit(Single.just(new PostingProtocol.Receipt(isNewPost ? (thread > 0 ? thread : post) : threadId, post)));
+            return;
+        }
+        showPostError(getString(R.string.site_page_closed));
+        if (!tried) return;
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.site_posted_question)
+                .setMessage(R.string.site_posted_question_text)
+                .setPositiveButton(R.string.yes, (dialog, which) -> finishWithoutNumber())
+                .setNegativeButton(R.string.no, null)
+                .show();
+    }
+
+    /** The user saw the post go through, but its number isn't known. */
+    private void finishWithoutNumber() {
+        if (!isAdded()) return;
+        cleanUpTempImage();
+        clearForm();
+        if (postListener != null) postListener.onSuccess("");
+        dismissAllowingStateLoss();
+    }
+
+    private void showSitePage() {
+        showPostError(getString(R.string.site_page_needed));
+        offerSitePage(null);
+        openSitePage.performClick();
+    }
+
+    private void sendToSite(@Nullable CaptchaAnswer answer) {
+        final AddedSite site = addedSite();
+        if (site == null || !isAdded() || submission == null || submission.isSending()) return;
+        saveFormData();
+        postError.setVisibility(View.GONE);
+        final List<File> files = attachedFiles();
+        for (File file : files) {
+            if (!file.isFile()) {
+                showPostError(getString(R.string.post_attempt_failed, "Attachment is no longer available"));
+                return;
+            }
+        }
+        final Draft draft = draft(files);
+        showPostError(getString(R.string.site_sending_post));
+        submission.submit(Single.fromCallable(() -> site.engine(HttpClientFactory.getInstance().getClient()).post(draft, answer)));
+        if (postListener != null) postListener.onStartPost();
+    }
+
+    private Draft draft(List<File> files) {
+        return new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
+                orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null, orEmpty(selectedFlag));
+    }
+
+    private static String orEmpty(String text) {
+        return text == null ? "" : text;
+    }
+
+    /** After a refusal, the site's own page is always one tap away, with everything filled in. */
+    private void offerSitePage(@Nullable Throwable error) {
+        final AddedSite site = addedSite();
+        if (site == null || openSitePage == null) return;
+        final BrowserCheckException check = SiteChecks.find(error);
+        final String refusedPage = error instanceof PostRefusedException ? ((PostRefusedException) error).getPage() : null;
+        final String page = check != null ? check.getUrl()
+                : refusedPage != null ? refusedPage : site.formUrl(boardName, isNewPost ? 0 : threadId);
+        openSitePage.setText(check != null || refusedPage != null ? R.string.site_check_open : R.string.site_open_page);
+        // One button for the form is enough.
+        final boolean isForm = check == null && refusedPage == null;
+        openSitePage.setVisibility(isForm && MimiPrefs.alwaysOfferSitePage(requireContext()) ? View.GONE : View.VISIBLE);
+        openSitePage.setOnClickListener(view -> openSitePage(site, page, check != null, check != null || refusedPage != null));
+    }
+
+    /** Opens the site in the app, either for a check or, with everything filled in, to post there. */
+    private void openSitePage(AddedSite site, String page, boolean closesItself, boolean isCheck) {
+        saveFormData();
+        if (isCheck) {
+            siteCheck.launch(SiteWindowActivity.intent(requireContext(), site.getId(), page, closesItself));
+            return;
+        }
+        openForm(site.getId(), page);
+    }
+
+    /** The thread or board on the site itself, with everything filled in so far. */
+    private void openFormPage() {
+        if (submission == null || submission.isSending() || !isAdded()) return;
+        final AddedSite site = addedSite();
+        final long thread = isNewPost ? 0 : threadId;
+        if (site != null) openForm(site.getId(), site.formUrl(boardName, thread));
+        else openForm(FOUR_CHAN, PostingProtocol.browserUrl(BoardName.path(boardName), thread));
+    }
+
+    private void openForm(String siteId, String page) {
+        saveFormData();
+        // Whatever happens on the page, the text has to be there afterwards.
+        if (!TextUtils.isEmpty(comment)) textTouched = true;
+        if (!TextUtils.isEmpty(comment)) {
+            final android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                    requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("post", comment));
+        }
+        siteForm.launch(SiteWindowActivity.formIntent(requireContext(), siteId, page, draft(attachedFiles())));
+    }
+
+    /** The line in the form is easy to miss, so what an added site says is also shown on its own. */
+    private void explainFailure(Throwable error) {
+        if (addedSite() == null || !isAdded() || getChildFragmentManager().isStateSaved()) return;
+        final boolean check = SiteChecks.find(error) != null;
+        final boolean refused = check || error instanceof PostRefusedException;
+        final MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(refused ? R.string.site_post_failed : R.string.site_post_unsure)
+                .setMessage(error.getLocalizedMessage())
+                .setNegativeButton(R.string.ok, null);
+        if (check || refused && ((PostRefusedException) error).getPage() != null) {
+            dialog.setPositiveButton(R.string.site_check_open, (d, which) -> openSitePage.performClick());
+        }
+        dialog.show();
     }
 
     private void startPostCall() {

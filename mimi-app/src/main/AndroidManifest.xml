@@ -123,6 +123,12 @@
             android:name=".activity.WebActivity"
             android:exported="false"
             android:label="@string/title_activity_web" />
+        <activity
+            android:name=".activity.SiteWindowActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:exported="false"
+            android:label="@string/image_boards"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 
 </manifest>

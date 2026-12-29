@@ -103,7 +103,7 @@ public class HistoryPrefsFragment extends PreferenceFragmentCompat {
         final SwitchPreferenceCompat saveHistory = findPreference(getString(R.string.save_history_pref));
         saveHistory.setOnPreferenceChangeListener((preference, newValue) -> {
             if (!((Boolean) newValue)) {
-                Disposable pruneSubscriber = HistoryTableConnection.forgetClosedThreads(OpenThreads.ids())
+                Disposable pruneSubscriber = HistoryTableConnection.forgetClosedThreads(OpenThreads.keys())
                         .subscribeOn(Schedulers.io())
                         .observeOn(AndroidSchedulers.mainThread())
                         .subscribe(aBoolean -> Snackbar.make(getView(), R.string.clearing_history, Snackbar.LENGTH_SHORT).show(), throwable -> Snackbar.make(getView(), R.string.error_while_clearing_history, Snackbar.LENGTH_SHORT).show());

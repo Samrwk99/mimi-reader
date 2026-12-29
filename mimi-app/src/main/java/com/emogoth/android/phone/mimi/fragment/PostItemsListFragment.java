@@ -64,10 +64,13 @@ import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.db.models.Filter;
 import com.emogoth.android.phone.mimi.db.models.HiddenThread;
 import com.emogoth.android.phone.mimi.db.models.History;
-import com.emogoth.android.phone.mimi.fourchan.FourChanCommentParser;
 import com.emogoth.android.phone.mimi.interfaces.ContentInterface;
 import com.emogoth.android.phone.mimi.interfaces.PostItemClickListener;
 import com.emogoth.android.phone.mimi.interfaces.TabInterface;
+import com.emogoth.android.phone.mimi.site.BoardName;
+import com.emogoth.android.phone.mimi.dialog.SiteCheckPrompt;
+import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.util.BrowserNavigator;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.FourChanUtil;
 import com.emogoth.android.phone.mimi.util.LayoutType;
@@ -78,6 +81,7 @@ import com.emogoth.android.phone.mimi.view.FilterDialog;
 import com.emogoth.android.phone.mimi.view.FilterView;
 import com.emogoth.android.phone.mimi.viewmodel.CatalogViewModel;
 import com.emogoth.android.phone.mimi.viewmodel.CachedCatalog;
+import com.mimireader.chanlib.util.CommentParser;
 import com.google.android.material.snackbar.Snackbar;
 import com.mimireader.chanlib.models.ChanBoard;
 import com.mimireader.chanlib.models.ChanCatalog;
@@ -169,6 +173,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     private boolean createNewPostFragment;
     private Disposable fetchBoardsDisposable;
     private Snackbar cachedContentSnackbar;
+    private final SiteCheckPrompt siteCheck = new SiteCheckPrompt(this, () -> boardName, () -> refreshBoard(true));
 
     private CatalogViewModel viewModel;
 
@@ -375,12 +380,13 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                             .map(histories -> {
                                 final Map<Long, Boolean> watched = new HashMap<>();
                                 for (History history : histories) {
-                                    watched.put(history.getThreadId(), history.getWatched());
+                                    watched.put(BoardName.threadKey(history.getBoardName(), history.getThreadId()), history.getWatched());
                                 }
                                 final List<ChanPost> matched = catalog.getPosts();
                                 for (ChanPost post : matched) {
-                                    if (watched.containsKey(post.getNo())) {
-                                        post.setWatched(watched.get(post.getNo()));
+                                    final long key = BoardName.threadKey(boardName, post.getNo());
+                                    if (watched.containsKey(key)) {
+                                        post.setWatched(watched.get(key));
                                     }
                                 }
                                 return matched;
@@ -488,7 +494,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     private ChanCatalog processCatalog(ChanCatalog catalog) {
         List<ChanPost> posts = catalog.getPosts();
         if (posts != null) {
-            FourChanCommentParser.Builder parserBuilder = new FourChanCommentParser.Builder();
+            CommentParser.Builder parserBuilder = Sites.of(boardName).commentParser();
             parserBuilder.setContext(getActivity())
                     .setBoardName(boardName)
                     .setQuoteColor(MimiUtil.getInstance().getQuoteColor())
@@ -592,6 +598,11 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                 .subscribe(catalog -> {
                     Log.d(LOG_TAG, "Finished fetching catalog");
                     RxUtil.safeUnsubscribe(savedCopySubscription);
+                    if (catalog instanceof CachedCatalog) {
+                        siteCheck.onError(((CachedCatalog) catalog).getError());
+                    } else {
+                        siteCheck.onLoaded();
+                    }
                     if (catalog.getPosts().size() > 0) {
                         catalogResponse(catalog, null, refreshing);
                         if (catalog instanceof CachedCatalog) {
@@ -608,6 +619,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                     }
                 }, throwable -> {
                     showError(getString(NetworkErrorMessage.resourceFor(throwable)));
+                    siteCheck.onError(throwable);
                     Log.e(LOG_TAG, "Error fetching catalog", throwable);
                 });
     }
@@ -748,6 +760,9 @@ public class PostItemsListFragment extends MimiFragmentBase implements
 
         if (errorContainer != null) {
             errorText.setText(msg);
+            if (Sites.of(boardName) != Sites.FOURCHAN) {
+                errorContainer.setOnClickListener(view -> siteCheck.open());
+            }
             errorContainer.setVisibility(View.VISIBLE);
         }
 
@@ -762,9 +777,17 @@ public class PostItemsListFragment extends MimiFragmentBase implements
 
         dismissCachedContentWarning();
         cachedContentSnackbar = Snackbar.make(getView(), R.string.cached_content_warning, Snackbar.LENGTH_INDEFINITE)
-                .setAction(R.string.retry, view -> refreshBoard(false));
+                .setAction(R.string.retry, view -> {
+                    if (!siteCheck.open()) refreshBoard(false);
+                });
         cachedContentSnackbar.show();
         Log.w(LOG_TAG, "Showing cached catalog after a recoverable refresh error", error);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        siteCheck.onShown(false);
     }
 
     private void dismissCachedContentWarning() {
@@ -777,6 +800,11 @@ public class PostItemsListFragment extends MimiFragmentBase implements
     @Override
     public int getMenuRes() {
         return R.menu.post_list;
+    }
+
+    @Override
+    public String getSiteId() {
+        return Sites.of(boardName).getId();
     }
 
     @Override
@@ -802,7 +830,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
 
                 if (toolbarSpinner != null) {
                     RxUtil.safeUnsubscribe(fetchBoardsDisposable);
-                    fetchBoardsDisposable = BoardTableConnection.fetchBoards(MimiUtil.getBoardOrder())
+                    fetchBoardsDisposable = BoardTableConnection.fetchBoards(boardName, MimiUtil.getBoardOrder())
                             .compose(DatabaseUtils.applySingleSchedulers())
                             .subscribe(boards -> {
                                 if (boards != null) {
@@ -839,7 +867,7 @@ public class PostItemsListFragment extends MimiFragmentBase implements
                 final int boardOrder = MimiUtil.getBoardOrder();
 
                 RxUtil.safeUnsubscribe(fetchBoardsSubscription);
-                fetchBoardsSubscription = BoardTableConnection.fetchBoards(boardOrder)
+                fetchBoardsSubscription = BoardTableConnection.fetchBoards(boardName, boardOrder)
                         .flatMap((Function<List<com.emogoth.android.phone.mimi.db.models.Board>, Single<List<ChanBoard>>>) boards -> Single.just(BoardTableConnection.convertBoardDbModelsToChanBoards(boards)))
                         .compose(DatabaseUtils.applySingleSchedulers())
                         .subscribe(this::initSpinner);
@@ -879,6 +907,12 @@ public class PostItemsListFragment extends MimiFragmentBase implements
 
             case R.id.refresh_menu:
                 refreshBoard(true);
+                break;
+
+            case R.id.open_in_browser_menu:
+                if (getActivity() != null && !TextUtils.isEmpty(boardName)) {
+                    BrowserNavigator.openPage(getActivity(), Sites.of(boardName).boardUrl(boardName));
+                }
                 break;
 
             case R.id.catalog_menu:

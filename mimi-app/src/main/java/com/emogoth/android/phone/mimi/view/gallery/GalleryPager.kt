@@ -448,7 +448,7 @@ class GalleryPagerAdapter(
         private val pageEventListener: (Int, GalleryPageEvent) -> Unit
 ) : RecyclerView.Adapter<GalleryPagerItemViewHolder>() {
     enum class ItemType(val value: Int) {
-        UNKNOWN(0), IMAGE(1), GIF(2), VIDEO(3), PDF(4), FLASH(5);
+        UNKNOWN(0), IMAGE(1), GIF(2), VIDEO(3), PDF(4), FLASH(5), FILE(6);
     }
 
     companion object {
@@ -489,6 +489,7 @@ class GalleryPagerAdapter(
                 flashPages.add(page)
                 GalleryFlashViewHolder(page)
             }
+            ItemType.FILE.value -> GalleryFileViewHolder(FilePage(parent.context, viewModel))
             else -> GalleryImageViewHolder(ImagePage(parent.context, viewModel))
         }
     }
@@ -507,10 +508,11 @@ class GalleryPagerAdapter(
         }
         val extension = items[position].ext.lowercase(Locale.ROOT)
         return when {
-            Utils.isVideoExtension(extension) -> ItemType.VIDEO.value
+            Utils.isPlayableExtension(extension) -> ItemType.VIDEO.value
             extension == ".gif" -> ItemType.GIF.value
             extension == ".pdf" -> ItemType.PDF.value
             Utils.isFlashExtension(extension) -> ItemType.FLASH.value
+            !Utils.isPictureExtension(extension) -> ItemType.FILE.value
             else -> ItemType.IMAGE.value
         }
     }
@@ -578,4 +580,5 @@ class GalleryImageViewHolder(itemView: View) : GalleryPagerItemViewHolder(itemVi
 class GalleryVideoViewHolder(itemView: View) : GalleryPagerItemViewHolder(itemView)
 class GalleryGifViewHolder(itemView: View) : GalleryPagerItemViewHolder(itemView)
 class GalleryPdfViewHolder(itemView: View) : GalleryPagerItemViewHolder(itemView)
+class GalleryFileViewHolder(itemView: View) : GalleryPagerItemViewHolder(itemView)
 class GalleryFlashViewHolder(itemView: View) : GalleryPagerItemViewHolder(itemView)

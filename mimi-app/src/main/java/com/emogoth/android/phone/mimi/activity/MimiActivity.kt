@@ -10,6 +10,7 @@ import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.DrawableRes
@@ -18,6 +19,7 @@ import androidx.appcompat.app.ActionBarDrawerToggle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.fragment.app.Fragment
 import androidx.vectordrawable.graphics.drawable.VectorDrawableCompat
@@ -27,6 +29,7 @@ import com.emogoth.android.phone.mimi.activity.GalleryActivity2.Companion.start
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection.observeHistory
 import com.emogoth.android.phone.mimi.fragment.NavDrawerFragment
 import com.emogoth.android.phone.mimi.interfaces.*
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.*
 import com.mimireader.chanlib.models.ChanPost
 import io.reactivex.android.schedulers.AndroidSchedulers
@@ -104,6 +107,25 @@ abstract class MimiActivity : AppCompatActivity(), PreferenceChangeListener,
     override fun onContentChanged() {
         super.onContentChanged()
         SystemBarInsets.apply(this, MimiUtil.getInstance().theme == MimiUtil.THEME_LIGHT)
+    }
+
+    /** Each screen calls this as it is shown. The site is null for those that belong to none. */
+    open fun showSite(siteId: String?) {
+        setSiteBar(siteId.takeIf { it != Sites.FOURCHAN_ID || isOtherSiteOpen() })
+    }
+
+    /** Whether something else than what is on screen belongs to another site. 4chan is named too then. */
+    protected open fun isOtherSiteOpen(): Boolean = false
+
+    /** Names a site above the toolbar, or removes the bar when there is none to name. */
+    protected fun setSiteBar(siteId: String?) {
+        val bar = findViewById<TextView>(R.id.site_bar) ?: return
+        if (siteId != null) bar.text = siteId
+        val visibility = if (siteId == null) View.GONE else View.VISIBLE
+        if (bar.visibility != visibility) {
+            bar.visibility = visibility
+            ViewCompat.requestApplyInsets(bar)
+        }
     }
 
     override fun onPostCreate(savedInstanceState: Bundle?) {

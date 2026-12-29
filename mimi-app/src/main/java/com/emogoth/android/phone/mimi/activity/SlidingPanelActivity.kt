@@ -17,6 +17,7 @@ import com.emogoth.android.phone.mimi.activity.GalleryActivity2.Companion.start
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection
 import com.emogoth.android.phone.mimi.fragment.*
 import com.emogoth.android.phone.mimi.interfaces.*
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.*
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.mimireader.chanlib.models.ChanBoard
@@ -270,6 +271,9 @@ class SlidingPanelActivity : MimiActivity(), BoardItemClickListener, View.OnClic
         panelLayout?.closePane()
         detailFragment = threadDetailFragment
     }
+
+    override fun isOtherSiteOpen(): Boolean =
+            listOfNotNull(listFragment?.siteId, detailFragment?.siteId).any { it != Sites.FOURCHAN_ID }
 
     override fun hasCustomBackNavigation(): Boolean {
         return super.hasCustomBackNavigation() || panelLayout?.isOpen == false

@@ -1,6 +1,5 @@
 package com.emogoth.android.phone.mimi.db
 
-import com.emogoth.android.phone.mimi.db.MimiDatabase.Companion.getInstance
 import com.emogoth.android.phone.mimi.db.models.UserPost
 import io.reactivex.Flowable
 import io.reactivex.Single
@@ -16,7 +15,7 @@ object UserPostTableConnection {
     }
 
     fun watchPosts(boardName: String, threadId: Long): Flowable<List<UserPost>> {
-        return getInstance()?.userPosts()?.getPosts(boardName, threadId)
+        return SiteStorage.forBoard(boardName)?.userPosts()?.getPosts(boardName, threadId)
                 ?: Flowable.just(emptyList())
     }
 
@@ -24,7 +23,7 @@ object UserPostTableConnection {
     fun addPost(boardName: String, threadId: Long, postId: Long): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
             val userPost = UserPost(null, threadId, postId, boardName, System.currentTimeMillis())
-            val userPostDao = getInstance()?.userPosts() ?: return@singleOnIo false
+            val userPostDao = SiteStorage.forBoard(boardName)?.userPosts() ?: return@singleOnIo false
             userPostDao.upsert(userPost)
             true
         }
@@ -32,15 +31,15 @@ object UserPostTableConnection {
 
     @JvmStatic
     fun removePost(boardName: String, threadId: Long, postId: Long): Single<Boolean> {
-        return getInstance()?.userPosts()?.removePost(boardName, threadId, postId)
+        return SiteStorage.forBoard(boardName)?.userPosts()?.removePost(boardName, threadId, postId)
                 ?.map { integer: Int -> integer > 0 } ?: Single.just(false)
     }
 
     @JvmStatic
     fun prune(days: Int): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val userPostDao = getInstance()?.userPosts() ?: return@singleOnIo false
-            userPostDao.prune(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days.toLong()))
+            val oldest = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days.toLong())
+            SiteStorage.onEach { it.userPosts().prune(oldest) }
             true
         }
     }

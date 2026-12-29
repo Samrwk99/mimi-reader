@@ -1,7 +1,6 @@
 package com.emogoth.android.phone.mimi.db
 
 import android.util.Log
-import com.emogoth.android.phone.mimi.db.MimiDatabase.Companion.getInstance
 import com.emogoth.android.phone.mimi.db.models.ArchivedPost
 import com.mimireader.chanlib.models.ArchivedChanPost
 import com.mimireader.chanlib.models.ArchivedChanThread
@@ -11,11 +10,11 @@ import java.util.*
 
 object ArchivedPostTableConnection {
     fun getPosts(boardName: String, threadId: Long): Single<List<ArchivedPost>> {
-        return getInstance()?.archivedPosts()?.getThread(boardName, threadId)?.firstOrError() ?: Single.just(emptyList())
+        return SiteStorage.forBoard(boardName)?.archivedPosts()?.getThread(boardName, threadId)?.firstOrError() ?: Single.just(emptyList())
     }
 
     fun watchPosts(boardName: String, threadId: Long): Flowable<List<ArchivedPost>> {
-        return getInstance()?.archivedPosts()?.getThread(boardName, threadId)  ?: Flowable.just(emptyList())
+        return SiteStorage.forBoard(boardName)?.archivedPosts()?.getThread(boardName, threadId)  ?: Flowable.just(emptyList())
     }
 
 //    fun putThreadSingle(thread: ArchivedChanThread): Single<Boolean> {
@@ -29,7 +28,7 @@ object ArchivedPostTableConnection {
 
     fun putThread(thread: ArchivedChanThread): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val archivedPostDao = getInstance()?.archivedPosts() ?: return@singleOnIo false
+            val archivedPostDao = SiteStorage.forBoard(thread.boardName)?.archivedPosts() ?: return@singleOnIo false
             val posts = convertToArchivedPosts(thread)
             archivedPostDao.insert(posts)
             Log.d("ArchivedPostsTable", "Put an archived thread into the database: saved " + posts.size + " posts")
@@ -40,17 +39,8 @@ object ArchivedPostTableConnection {
     @JvmStatic
     fun removeThread(boardName: String, threadId: Long): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val archivedPostDao = getInstance()?.archivedPosts() ?: return@singleOnIo false
+            val archivedPostDao = SiteStorage.forBoard(boardName)?.archivedPosts() ?: return@singleOnIo false
             archivedPostDao.removeThread(boardName, threadId)
-            true
-        }
-    }
-
-    @JvmStatic
-    fun removeThreads(threads: List<Long>): Single<Boolean> {
-        return DatabaseUtils.singleOnIo {
-            val archivedPostDao = getInstance()?.archivedPosts() ?: return@singleOnIo false
-            archivedPostDao.removeThreads(threads)
             true
         }
     }
@@ -58,8 +48,7 @@ object ArchivedPostTableConnection {
     @JvmStatic
     fun removeAllThreads(): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val archivedPostDao = getInstance()?.archivedPosts() ?: return@singleOnIo false
-            archivedPostDao.clear()
+            SiteStorage.onEach { it.archivedPosts().clear() }
             true
         }
     }

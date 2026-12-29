@@ -35,6 +35,8 @@ import com.emogoth.android.phone.mimi.autorefresh.RefreshScheduler2;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.db.models.History;
+import com.emogoth.android.phone.mimi.site.BoardName;
+import com.emogoth.android.phone.mimi.site.Sites;
 import com.bumptech.glide.Glide;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.MediaThumbnail;
@@ -103,19 +105,17 @@ public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHold
 
         viewHolder.image.setVisibility(View.INVISIBLE);
         if (!TextUtils.isEmpty(historyItem.getTim())) {
-            final String url = MimiUtil.https() + context.getString(R.string.thumb_link) + context.getString(R.string.thumb_path, historyItem.getBoardName(), historyItem.getTim());
-
             viewHolder.image.setVisibility(View.VISIBLE);
 
             MediaThumbnail.load(viewHolder.image,
-                    "f".equals(historyItem.getBoardName()) ? "" : url,
+                    Sites.of(historyItem.getBoardName()).savedThumbnailUrl(historyItem.getBoardName(), historyItem.getTim()),
                     "f".equals(historyItem.getBoardName()) ? ".swf" : "");
         } else {
             viewHolder.image.setVisibility(View.INVISIBLE);
             Glide.with(context).clear(viewHolder.image);
         }
 
-        viewHolder.threadinfo.setText("/" + historyItem.getBoardName() + "/" + historyItem.getThreadId());
+        viewHolder.threadinfo.setText(BoardName.label(historyItem.getBoardName(), historyItem.getThreadId()));
         viewHolder.opname.setText(historyItem.getUserName());
         viewHolder.lastviewed.setText(timeList.get(position));
 

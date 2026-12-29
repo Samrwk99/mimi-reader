@@ -14,8 +14,12 @@ object BoardTableConnection {
     const val LOG_TAG = "BoardTableConnection"
 
     @JvmStatic
-    fun fetchBoards(orderBy: Int): Single<List<Board>> {
-        val db = MimiDatabase.getInstance()?.boards() ?: return Single.just(emptyList())
+    fun fetchBoards(orderBy: Int): Single<List<Board>> = fetchBoards(null, orderBy)
+
+    /** The boards of the site [boardName] is on, or of 4chan when there is none. */
+    @JvmStatic
+    fun fetchBoards(boardName: String?, orderBy: Int): Single<List<Board>> {
+        val db = SiteStorage.forBoard(boardName)?.boards() ?: return Single.just(emptyList())
 
         val boardsObs: Flowable<List<Board>> =
                 when (orderBy) {
@@ -34,8 +38,8 @@ object BoardTableConnection {
     }
 
     @JvmStatic
-    fun observeBoards(orderBy: Int): Flowable<List<ChanBoard>> {
-        val db = MimiDatabase.getInstance()?.boards()
+    fun observeBoards(siteId: String?, orderBy: Int): Flowable<List<ChanBoard>> {
+        val db = SiteStorage.forSite(siteId)?.boards()
                 ?: return Flowable.just(emptyList())
 
         val boardsObs: Flowable<List<Board>> =
@@ -59,7 +63,7 @@ object BoardTableConnection {
         return if (boardName.isEmpty()) {
             Single.just(ChanBoard())
         } else {
-            MimiDatabase.getInstance()?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { Single.just(convertBoardDbModelToBoard(it)) }
+            SiteStorage.forBoard(boardName)?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { Single.just(convertBoardDbModelToBoard(it)) }
                     ?: Single.just(ChanBoard())
         }
 
@@ -67,7 +71,7 @@ object BoardTableConnection {
 
     @JvmStatic
     fun setBoardFavorite(boardName: String, favorite: Boolean): Single<Boolean> {
-        return MimiDatabase.getInstance()?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
+        return SiteStorage.forBoard(boardName)?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
             if (board.id == null) {
                 Single.just(false)
             } else {
@@ -87,7 +91,7 @@ object BoardTableConnection {
                         orderIndex = board.orderIndex,
                         category = board.category)
 
-                val updated = MimiDatabase.getInstance()?.boards()?.updateBoard(b) ?: 0 > 0
+                val updated = SiteStorage.forBoard(boardName)?.boards()?.updateBoard(b) ?: 0 > 0
                 Single.just(updated)
             }
         } ?: Single.just(false)
@@ -95,7 +99,7 @@ object BoardTableConnection {
 
     @JvmStatic
     fun incrementAccessCount(boardName: String): Single<Boolean> {
-        return MimiDatabase.getInstance()?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
+        return SiteStorage.forBoard(boardName)?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
             if (board.id == null) {
                 Single.just(false)
             } else {
@@ -115,7 +119,7 @@ object BoardTableConnection {
                         orderIndex = board.orderIndex,
                         category = board.category)
 
-                val updated = MimiDatabase.getInstance()?.boards()?.updateBoard(b) ?: 0 > 0
+                val updated = SiteStorage.forBoard(boardName)?.boards()?.updateBoard(b) ?: 0 > 0
                 Single.just(updated)
             }
         } ?: Single.just(false)
@@ -123,7 +127,7 @@ object BoardTableConnection {
 
     @JvmStatic
     fun incrementPostCount(boardName: String): Single<Boolean> {
-        return MimiDatabase.getInstance()?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
+        return SiteStorage.forBoard(boardName)?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
             if (board.id == null) {
                 Single.just(false)
             } else {
@@ -143,7 +147,7 @@ object BoardTableConnection {
                         orderIndex = board.orderIndex,
                         category = board.category)
 
-                val updated = MimiDatabase.getInstance()?.boards()?.updateBoard(b) ?: 0 > 0
+                val updated = SiteStorage.forBoard(boardName)?.boards()?.updateBoard(b) ?: 0 > 0
                 Single.just(updated)
             }
         } ?: Single.just(false)
@@ -151,7 +155,7 @@ object BoardTableConnection {
 
     @JvmStatic
     fun updateLastAccess(boardName: String): Single<Boolean> {
-        return MimiDatabase.getInstance()?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
+        return SiteStorage.forBoard(boardName)?.boards()?.getBoard(boardName)?.onErrorReturn { Board() }?.flatMap { board ->
             if (board.id == null) {
                 Single.just(false)
             } else {
@@ -171,7 +175,7 @@ object BoardTableConnection {
                         orderIndex = board.orderIndex,
                         category = board.category)
 
-                val updated = MimiDatabase.getInstance()?.boards()?.updateBoard(b) ?: 0 > 0
+                val updated = SiteStorage.forBoard(boardName)?.boards()?.updateBoard(b) ?: 0 > 0
                 Single.just(updated)
             }
         } ?: Single.just(false)
@@ -180,16 +184,22 @@ object BoardTableConnection {
     @JvmStatic
     fun resetStats(): Single<Boolean> {
         return DatabaseUtils.singleOnIo {
-            val boardDao = MimiDatabase.getInstance()?.boards() ?: return@singleOnIo false
-            boardDao.update(boardDao.getAllSnapshot().map {
-                it.copy(accessCount = 0, postCount = 0, lastAccessed = 0)
-            }) > 0
+            var changed = 0
+            SiteStorage.onEach { database ->
+                val boardDao = database.boards()
+                changed += boardDao.update(boardDao.getAllSnapshot().map {
+                    it.copy(accessCount = 0, postCount = 0, lastAccessed = 0)
+                })
+            }
+            changed > 0
         }
     }
 
     @JvmStatic
     fun updateBoardOrder(boards: List<ChanBoard>): Single<Boolean> {
-        return MimiDatabase.getInstance()?.boards()?.getVisibleBoards()?.first(emptyList())?.flatMap { boardList ->
+        // The list on screen only ever shows one site's boards.
+        val db = SiteStorage.forBoard(boards.firstOrNull()?.name)?.boards()
+        return db?.getVisibleBoards()?.first(emptyList())?.flatMap { boardList ->
 
             val orderedList = ArrayList<Board>(boards.size)
             for (i in boards.indices) {
@@ -220,7 +230,7 @@ object BoardTableConnection {
 
             Single.just(orderedList)
         }?.flatMap {
-            val updated = MimiDatabase.getInstance()?.boards()?.update(it) ?: 0 > 0
+            val updated = (db?.update(it) ?: 0) > 0
             Single.just(updated)
         } ?: Single.just(false)
     }
@@ -333,7 +343,7 @@ object BoardTableConnection {
                 return@singleOnIo false
             }
             val boards = convertChanBoardListToDbModel(chanBoards)
-            val boardDao = MimiDatabase.getInstance()?.boards() ?: return@singleOnIo false
+            val boardDao = SiteStorage.forBoard(boards[0].name)?.boards() ?: return@singleOnIo false
             boardDao.upsert(mergeBoardCatalog(boardDao.getAllSnapshot(), boards))
             true
         }
@@ -382,7 +392,7 @@ object BoardTableConnection {
     @JvmStatic
     fun setBoardVisibility(board: ChanBoard, visible: Boolean): Single<ChanBoard> {
         Log.d(LOG_TAG, "Calling setBoardVisibility(${board.name}, $visible)")
-        return MimiDatabase.getInstance()?.boards()?.getBoard(board.name)?.onErrorReturn { Board() }?.flatMap { bd ->
+        return SiteStorage.forBoard(board.name)?.boards()?.getBoard(board.name)?.onErrorReturn { Board() }?.flatMap { bd ->
             if (bd.id == null) {
                 Single.just(ChanBoard())
             } else {
@@ -402,7 +412,7 @@ object BoardTableConnection {
                         orderIndex = bd.orderIndex,
                         category = bd.category)
                 if (bd.visible != visible) {
-                    val updated = MimiDatabase.getInstance()?.boards()?.updateBoard(b) ?: 0 > 0
+                    val updated = SiteStorage.forBoard(board.name)?.boards()?.updateBoard(b) ?: 0 > 0
                 }
                 Single.just(convertBoardDbModelToBoard(b))
             }

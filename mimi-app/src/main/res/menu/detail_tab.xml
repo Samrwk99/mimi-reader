@@ -38,6 +38,11 @@
         mimi:showAsAction="ifRoom" />
 
     <item
+        android:id="@+id/open_in_browser_menu"
+        android:title="@string/open_in_browser"
+        mimi:showAsAction="never" />
+
+    <item
         android:id="@+id/find_menu"
         android:icon="@drawable/ic_search"
         android:title="@string/find"

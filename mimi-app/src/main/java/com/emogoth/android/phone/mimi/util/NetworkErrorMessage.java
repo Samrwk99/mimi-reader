@@ -3,6 +3,8 @@ package com.emogoth.android.phone.mimi.util;
 import androidx.annotation.StringRes;
 
 import com.emogoth.android.phone.mimi.R;
+import com.emogoth.android.phone.mimi.site.SiteChecks;
+import com.emogoth.android.phone.mimi.site.SiteRemovedException;
 
 public final class NetworkErrorMessage {
     private NetworkErrorMessage() {
@@ -10,6 +12,12 @@ public final class NetworkErrorMessage {
 
     @StringRes
     public static int resourceFor(Throwable throwable) {
+        if (SiteChecks.find(throwable) != null) {
+            return R.string.site_check_needed;
+        }
+        if (throwable instanceof SiteRemovedException) {
+            return R.string.site_not_in_app;
+        }
         switch (NetworkError.from(throwable).getKind()) {
             case NOT_FOUND:
                 return R.string.error_404;

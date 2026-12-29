@@ -21,9 +21,10 @@ import android.content.res.Resources;
 import android.text.Html;
 
 import com.emogoth.android.phone.mimi.app.MimiApplication;
-import com.emogoth.android.phone.mimi.fourchan.FourChanCommentParser;
+import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.util.FourChanUtil;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
+import com.mimireader.chanlib.util.CommentParser;
 import com.mimireader.chanlib.models.ChanPost;
 import com.mimireader.chanlib.models.ChanThread;
 
@@ -103,7 +104,7 @@ public class ProcessThreadTask {
             hightlightedPosts.add(highlightedPost);
         }
 
-        FourChanCommentParser.Builder parserBuilder = new FourChanCommentParser.Builder();
+        CommentParser.Builder parserBuilder = Sites.of(boardName).commentParser();
         parserBuilder.setContext(context)
                 .setQuoteColor(MimiUtil.getInstance().getQuoteColor())
                 .setReplyColor(MimiUtil.getInstance().getReplyColor())
@@ -137,7 +138,7 @@ public class ProcessThreadTask {
             hightlightedPosts.add(highlightedPost);
         }
 
-        FourChanCommentParser.Builder parserBuilder = new FourChanCommentParser.Builder();
+        CommentParser.Builder parserBuilder = Sites.of(boardName).commentParser();
         parserBuilder.setContext(context)
                 .setQuoteColor(MimiUtil.getInstance().getQuoteColor())
                 .setReplyColor(MimiUtil.getInstance().getReplyColor())

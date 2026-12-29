@@ -16,9 +16,11 @@
 
 package com.emogoth.android.phone.mimi.span;
 
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.drawable.ColorDrawable;
@@ -30,8 +32,13 @@ import android.widget.Toast;
 
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.MimiActivity;
+import com.emogoth.android.phone.mimi.activity.PostItemDetailActivity;
+import com.emogoth.android.phone.mimi.activity.TabsActivity;
+import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.site.ThreadLink;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.BrowserNavigator;
+import com.emogoth.android.phone.mimi.util.Extras;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 
@@ -54,6 +61,14 @@ public class LinkSpan extends LongClickableSpan {
 
     @Override
     public void onClick(View v) {
+        ThreadLink thread = Sites.findThread(link);
+        if (thread != null) {
+            Activity activity = activityOf(v.getContext());
+            // From a dialog, a new tab would open behind it.
+            boolean asTab = activity != null && v.getRootView() == activity.getWindow().getDecorView();
+            openThread(v.getContext(), thread.getBoardName(), thread.getThreadId(), asTab);
+            return;
+        }
         boolean inCustomTab = !MimiUtil.openLinksExternally(v.getContext());
         openLink(v.getContext(), inCustomTab);
     }
@@ -62,6 +77,31 @@ public class LinkSpan extends LongClickableSpan {
     public boolean onLongClick(View v) {
         showChoiceDialog(v.getContext());
         return true;
+    }
+
+    /** Threads on image boards the user added open in the app. */
+    public static void openThread(Context context, String boardName, long threadId, boolean asTab) {
+        Activity activity = activityOf(context);
+        if (asTab && activity instanceof TabsActivity) {
+            ((TabsActivity) activity).onHistoryItemClicked(boardName, threadId, "", 0, false);
+            return;
+        }
+        Intent intent = new Intent(context, PostItemDetailActivity.class)
+                .putExtra(Extras.EXTRAS_BOARD_NAME, boardName)
+                .putExtra(Extras.EXTRAS_THREAD_ID, threadId)
+                .putExtra(Extras.EXTRAS_FROM_URL, true);
+        if (activity == null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        context.startActivity(intent);
+    }
+
+    private static Activity activityOf(Context context) {
+        Context current = context;
+        while (current instanceof ContextWrapper && !(current instanceof Activity)) {
+            current = ((ContextWrapper) current).getBaseContext();
+        }
+        return current instanceof Activity ? (Activity) current : null;
     }
 
     private void showChoiceDialog(final Context context) {

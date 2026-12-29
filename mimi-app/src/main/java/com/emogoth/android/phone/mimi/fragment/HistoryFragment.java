@@ -46,9 +46,9 @@ import com.emogoth.android.phone.mimi.app.MimiApplication;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
 import com.emogoth.android.phone.mimi.db.models.History;
-import com.emogoth.android.phone.mimi.fourchan.FourChanCommentParser;
 import com.emogoth.android.phone.mimi.interfaces.IToolbarContainer;
 import com.emogoth.android.phone.mimi.model.ThreadInfo;
+import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.util.Extras;
 import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.RxUtil;
@@ -337,15 +337,14 @@ public class HistoryFragment extends MimiFragmentBase {
                 : Flowable.just(Collections.emptyList());
         fetchHistorySubscription = source
                 .flatMap((Function<List<History>, Flowable<List<History>>>) histories -> {
-                    FourChanCommentParser.Builder builder = new FourChanCommentParser.Builder();
-                    builder.setContext(getActivity())
-                            .setQuoteColor(MimiUtil.getInstance().getQuoteColor())
-                            .setReplyColor(MimiUtil.getInstance().getReplyColor())
-                            .setHighlightColor(MimiUtil.getInstance().getHighlightColor())
-                            .setLinkColor(MimiUtil.getInstance().getLinkColor());
-
                     for (History history : histories) {
-                        history.setComment(builder.setComment(history.getText()).build().parse());
+                        history.setComment(Sites.of(history.getBoardName()).commentParser()
+                                .setContext(getActivity())
+                                .setQuoteColor(MimiUtil.getInstance().getQuoteColor())
+                                .setReplyColor(MimiUtil.getInstance().getReplyColor())
+                                .setHighlightColor(MimiUtil.getInstance().getHighlightColor())
+                                .setLinkColor(MimiUtil.getInstance().getLinkColor())
+                                .setComment(history.getText()).build().parse());
                     }
 
                     return Flowable.just(histories);

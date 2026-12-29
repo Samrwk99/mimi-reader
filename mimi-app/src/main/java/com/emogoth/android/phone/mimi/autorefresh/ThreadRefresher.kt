@@ -5,6 +5,7 @@ import com.emogoth.android.phone.mimi.db.HistoryTableConnection
 import com.emogoth.android.phone.mimi.db.RefreshQueueTableConnection
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection
 import com.emogoth.android.phone.mimi.db.models.QueueItem
+import com.emogoth.android.phone.mimi.site.SiteChecks
 import com.emogoth.android.phone.mimi.util.NetworkError
 import com.emogoth.android.phone.mimi.viewmodel.ChanDataSource
 import com.mimireader.chanlib.models.ArchivedChanThread
@@ -21,6 +22,13 @@ class ThreadRefresher {
 
     /** Never fails: a thread that couldn't be checked is simply tried again on its next turn. */
     fun refresh(item: QueueItem): Single<Result> {
+        if (SiteChecks.isPaused(item.boardName)) {
+            // Asking again before the user passes the check would only make the site more wary.
+            return RefreshQueueTableConnection.addItem(item.boardName, item.historyId, item.oldThreadSize,
+                    item.replyCount, System.currentTimeMillis(), item.queueId)
+                    .map { Result() }
+                    .onErrorReturnItem(Result())
+        }
         // Fetching also saves the thread when it has grown, so there is no second save here.
         return dataSource.fetchThread(item.boardName, item.threadId, item.threadSize)
                 .flatMap { thread -> save(item, thread) }
@@ -42,7 +50,7 @@ class ThreadRefresher {
 
         if (newPosts == 0) {
             return markRemoved
-                    .flatMap { RefreshQueueTableConnection.addItem(item.historyId, item.oldThreadSize, item.replyCount, now, item.queueId) }
+                    .flatMap { RefreshQueueTableConnection.addItem(item.boardName, item.historyId, item.oldThreadSize, item.replyCount, now, item.queueId) }
                     .map { Result() }
         }
 
@@ -56,7 +64,7 @@ class ThreadRefresher {
 
                     HistoryTableConnection
                             .setRefreshed(item.boardName, item.threadId, thread.posts.size, item.unread + newPosts)
-                            .flatMap { RefreshQueueTableConnection.addItem(item.historyId, thread.posts.size, unreadReplies, now, item.queueId) }
+                            .flatMap { RefreshQueueTableConnection.addItem(item.boardName, item.historyId, thread.posts.size, unreadReplies, now, item.queueId) }
                             .map { Result(newPosts, newReplies) }
                 }
     }

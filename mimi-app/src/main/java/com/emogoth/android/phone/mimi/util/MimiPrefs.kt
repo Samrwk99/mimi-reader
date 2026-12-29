@@ -110,6 +110,13 @@ class MimiPrefs {
             return prefs.getBoolean(context.getString(R.string.enable_image_spoilers_pref), true)
         }
 
+        /** Whether the reply form always has a button to the site's own page. */
+        @JvmStatic
+        fun alwaysOfferSitePage(context: Context): Boolean {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            return prefs.getBoolean(context.getString(R.string.always_offer_site_page_pref), false)
+        }
+
         @JvmStatic
         fun refreshNotificationLevel(): Int {
             val context = MimiApplication.instance.applicationContext

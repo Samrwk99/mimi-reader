@@ -3,6 +3,7 @@ package com.emogoth.android.phone.mimi.util
 import android.util.Log
 import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection
+import com.emogoth.android.phone.mimi.site.BoardName
 import io.reactivex.Single
 
 /**
@@ -18,40 +19,42 @@ object OpenThreads {
     private val screens = ArrayList<Long>()
 
     @JvmStatic
-    fun ids(): Set<Long> = tabs + screens
+    fun keys(): Set<Long> = tabs + screens
 
-    fun setTabs(threadIds: Collection<Long>) {
-        val closedSome = !threadIds.containsAll(tabs)
-        tabs = threadIds.toSet()
+    /** Threads are given and kept as [BoardName.threadKey]. */
+    fun setTabs(threadKeys: Collection<Long>) {
+        val closedSome = !threadKeys.containsAll(tabs)
+        tabs = threadKeys.toSet()
         if (closedSome) {
             forgetClosed()
         }
     }
 
     @JvmStatic
-    fun opened(threadId: Long) {
-        screens.add(threadId)
+    fun opened(boardName: String, threadId: Long) {
+        screens.add(BoardName.threadKey(boardName, threadId))
     }
 
     /** [finished] is false when Android is only recreating the screen, for example to rotate it. */
     @JvmStatic
-    fun closed(threadId: Long, finished: Boolean) {
-        screens.remove(threadId)
+    fun closed(boardName: String, threadId: Long, finished: Boolean) {
+        screens.remove(BoardName.threadKey(boardName, threadId))
         if (finished) {
-            forgetIfClosed(threadId)
+            forgetIfClosed(boardName, threadId)
         }
     }
 
     @JvmStatic
-    fun forgetIfClosed(threadId: Long) {
-        if (threadId !in ids()) {
-            forget { HistoryTableConnection.forgetThread(threadId) }
+    fun forgetIfClosed(boardName: String, threadId: Long) {
+        val key = BoardName.threadKey(boardName, threadId)
+        if (key !in keys()) {
+            forget { HistoryTableConnection.forgetThread(key) }
         }
     }
 
     @JvmStatic
     fun forgetClosed() {
-        val open = ids()
+        val open = keys()
         forget { HistoryTableConnection.forgetClosedThreads(open) }
     }
 

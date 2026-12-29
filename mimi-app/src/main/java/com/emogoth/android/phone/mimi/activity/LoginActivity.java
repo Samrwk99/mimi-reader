@@ -15,8 +15,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.emogoth.android.phone.mimi.R;
-import com.emogoth.android.phone.mimi.fourchan.FourChanConnector;
 import com.emogoth.android.phone.mimi.fourchan.FourChanHtmlParser;
+import com.emogoth.android.phone.mimi.site.Sites;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
 import com.emogoth.android.phone.mimi.util.NetworkErrorMessage;
 import com.emogoth.android.phone.mimi.util.RxUtil;
@@ -74,11 +74,7 @@ public class LoginActivity extends MimiActivity {
 
                 errorMessage.setText(R.string.loading);
 
-                final ChanConnector chanConnector = new FourChanConnector.Builder()
-                        .setClient(HttpClientFactory.getInstance().getClient())
-                        .setEndpoint(FourChanConnector.getDefaultEndpoint())
-                        .setPostEndpoint(FourChanConnector.getDefaultPostEndpoint())
-                        .build();
+                final ChanConnector chanConnector = Sites.FOURCHAN.connector(HttpClientFactory.getInstance().getClient());
 
                 RxUtil.safeUnsubscribe(loginSubscription);
                 loginSubscription = chanConnector.login(token, pin)

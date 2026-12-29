@@ -28,11 +28,14 @@ import androidx.work.WorkerParameters;
 
 import com.emogoth.android.phone.mimi.R;
 import com.emogoth.android.phone.mimi.activity.StartupActivity;
+import com.emogoth.android.phone.mimi.site.BoardName;
+import com.emogoth.android.phone.mimi.site.Sites;
+import com.emogoth.android.phone.mimi.site.engine.SiteFiles;
+import com.emogoth.android.phone.mimi.util.FileIds;
 import com.emogoth.android.phone.mimi.util.HttpClientFactory;
 import com.emogoth.android.phone.mimi.util.IOUtils;
 import com.emogoth.android.phone.mimi.util.NetworkError;
 import com.emogoth.android.phone.mimi.util.MimiPrefs;
-import com.emogoth.android.phone.mimi.util.MimiUtil;
 import com.emogoth.android.phone.mimi.util.MediaContract;
 import com.emogoth.android.phone.mimi.util.NotificationUtils;
 import com.emogoth.android.phone.mimi.viewmodel.ChanDataSource;
@@ -223,15 +226,20 @@ public final class BatchDownloadWorker extends Worker {
         final List<ChanPost> selectedPosts = new ArrayList<>();
         final List<String> filenames = new ArrayList<>();
         for (ChanPost post : posts) {
-            if (!selectedIds.contains(post.getNo())) {
-                continue;
+            // Posts on other sites can have several files, which are selected one by one.
+            final List<ChanPost> files = SiteFiles.split(post);
+            for (int i = 0; i < files.size(); i++) {
+                if (!selectedIds.contains(FileIds.of(post.getNo(), i))) {
+                    continue;
+                }
+                final ChanPost file = files.get(i);
+                final String extension = file.getExt();
+                final String remoteName = useOriginalFilename
+                        ? originalName(board, file) + extension
+                        : file.getTim() + extension;
+                selectedPosts.add(file);
+                filenames.add(sanitizeFilename(remoteName));
             }
-            final String extension = post.getExt();
-            final String remoteName = useOriginalFilename
-                    ? post.getFilename() + extension
-                    : post.getTim() + extension;
-            selectedPosts.add(post);
-            filenames.add(sanitizeFilename(remoteName));
         }
 
         // Read the folder once for the whole batch; each saved file is added to this map.
@@ -244,7 +252,7 @@ public final class BatchDownloadWorker extends Worker {
         }
 
         if (useOriginalFilename) {
-            separateSameNames(selectedPosts, filenames, name -> {
+            separateSameNames(board, selectedPosts, filenames, name -> {
                 final Uri uri = children.get(name);
                 final DocumentFile file = uri == null ? null : DocumentFile.fromSingleUri(context, uri);
                 return file == null ? NO_FILE : file.length();
@@ -253,7 +261,6 @@ public final class BatchDownloadWorker extends Worker {
 
         final File galleryCacheDir = new File(context.getCacheDir(), GalleryViewModel.DOWNLOAD_DIR);
         final File batchCacheDir = new File(context.getCacheDir(), BATCH_CACHE_DIR + "/" + getId());
-        final String imageBaseUrl = MimiUtil.https() + context.getString(R.string.image_link);
         int completed = 0;
         int failedFiles = 0;
         // Files that failed with a temporary server error: tried once more after the rest is saved.
@@ -271,7 +278,7 @@ public final class BatchDownloadWorker extends Worker {
                         && downloads.size() < i + DOWNLOAD_LOOKAHEAD) {
                     final int index = downloads.size();
                     startDownload(executor, downloads, localFiles, children, selectedPosts.get(index),
-                            filenames.get(index), index, imageBaseUrl, board,
+                            filenames.get(index), index, board,
                             galleryCacheDir, batchCacheDir, totalFiles);
                 }
                 if (isStopped()) {
@@ -289,7 +296,7 @@ public final class BatchDownloadWorker extends Worker {
                 // A null local file means the folder already had this file complete.
                 if (downloadResult == DownloadResult.SUCCESS && localFile != null) {
                     downloadResult = saveToFolderWithRetry(downloadPath, children, localFile,
-                            filenames.get(i), selectedPosts.get(i).getFsize());
+                            filenames.get(i), expectedLength(board, selectedPosts.get(i)));
                 }
 
                 if (downloadResult == DownloadResult.SUCCESS) {
@@ -315,8 +322,8 @@ public final class BatchDownloadWorker extends Worker {
                 for (final int index : deferred) {
                     final ChanPost post = selectedPosts.get(index);
                     final File localFile = batchFile(batchCacheDir, post, index);
-                    final String url = MediaContract.mediaUrl(imageBaseUrl, board, post);
-                    final long expectedLength = post.getFsize();
+                    final String url = Sites.of(board).mediaUrl(board, post);
+                    final long expectedLength = expectedLength(board, post);
                     endPass.submit(() -> new EndPassResult(index, localFile,
                             downloadToFile(url, localFile, expectedLength, totalFiles)));
                 }
@@ -330,7 +337,7 @@ public final class BatchDownloadWorker extends Worker {
                         if (result == DownloadResult.SUCCESS) {
                             result = saveToFolderWithRetry(downloadPath, children, localFile,
                                     filenames.get(endPassResult.index),
-                                    selectedPosts.get(endPassResult.index).getFsize());
+                                    expectedLength(board, selectedPosts.get(endPassResult.index)));
                         }
                     } catch (ExecutionException error) {
                         Log.e(LOG_TAG, "Unexpected error in batch end pass", error.getCause());
@@ -392,12 +399,11 @@ public final class BatchDownloadWorker extends Worker {
                                ChanPost post,
                                String filename,
                                int index,
-                               String imageBaseUrl,
                                String board,
                                File galleryCacheDir,
                                File batchCacheDir,
                                int totalFiles) {
-        final long expectedLength = post.getFsize();
+        final long expectedLength = expectedLength(board, post);
         final Uri existingUri = children.get(filename);
         if (existingUri != null) {
             final DocumentFile existing = DocumentFile.fromSingleUri(getApplicationContext(), existingUri);
@@ -409,7 +415,7 @@ public final class BatchDownloadWorker extends Worker {
         }
 
         // Already viewed in the gallery: write the cached file instead of downloading it again.
-        final File cachedFile = galleryCacheFile(galleryCacheDir, post);
+        final File cachedFile = galleryCacheFile(galleryCacheDir, board, post);
         if (cachedFile != null && cachedFile.isFile()
                 && isCompleteFile(cachedFile.length(), expectedLength)) {
             downloads.add(completedFuture(DownloadResult.SUCCESS));
@@ -418,7 +424,7 @@ public final class BatchDownloadWorker extends Worker {
         }
 
         final File localFile = batchFile(batchCacheDir, post, index);
-        final String url = MediaContract.mediaUrl(imageBaseUrl, board, post);
+        final String url = Sites.of(board).mediaUrl(board, post);
         downloads.add(executor.submit(
                 () -> downloadWithQuickRetry(url, localFile, expectedLength, totalFiles)));
         localFiles.add(localFile);
@@ -431,12 +437,30 @@ public final class BatchDownloadWorker extends Worker {
     }
 
     /** The file the gallery already downloaded for this post, if it is still cached. */
-    private static File galleryCacheFile(File galleryCacheDir, ChanPost post) {
+    private static File galleryCacheFile(File galleryCacheDir, String board, ChanPost post) {
         final String tim = post.getTim();
         if (TextUtils.isEmpty(tim)) {
             return null;
         }
-        return new File(galleryCacheDir, tim + MediaContract.normalizedExtension(post.getExt()));
+        return new File(galleryCacheDir, MediaContract.cacheName(board, Sites.of(board).mediaUrl(board, post),
+                tim + MediaContract.normalizedExtension(post.getExt())));
+    }
+
+    private static long expectedLength(String board, ChanPost post) {
+        return MediaContract.expectedSize(board, post.getFsize());
+    }
+
+    /**
+     * Without a reliable size, two different files with the same original name can't be told apart
+     * in the folder. On added sites the name therefore also ends with part of the site's own.
+     */
+    static String originalName(String board, ChanPost post) {
+        final String name = post.getFilename();
+        if (BoardName.siteId(board) == null) {
+            return name;
+        }
+        final String own = post.getTim();
+        return name + "-" + own.substring(Math.max(0, own.length() - 12));
     }
 
     static ExecutorService newBatchExecutor(File cacheDir, int parallelism) {
@@ -831,7 +855,8 @@ public final class BatchDownloadWorker extends Worker {
      * different image, in this batch or in the folder, the site's own number is added to it, so
      * neither replaces the other. Saving the same images again gives the same names.
      */
-    static void separateSameNames(List<ChanPost> posts, List<String> filenames, FolderFiles folder) {
+    static void separateSameNames(String board, List<ChanPost> posts, List<String> filenames,
+                                  FolderFiles folder) {
         // Phone storage doesn't tell upper and lower case apart.
         final Map<String, ChanPost> owners = new HashMap<>();
         for (int i = 0; i < posts.size(); i++) {
@@ -841,7 +866,7 @@ public final class BatchDownloadWorker extends Worker {
             final long savedLength = folder.length(filename);
             final boolean takenInBatch = owner != null && !isSameImage(owner, post);
             final boolean takenInFolder = savedLength != NO_FILE
-                    && !isCompleteFile(savedLength, post.getFsize());
+                    && !isCompleteFile(savedLength, expectedLength(board, post));
             if (takenInBatch || takenInFolder) {
                 final int dot = filename.lastIndexOf('.');
                 final int end = dot > 0 ? dot : filename.length();

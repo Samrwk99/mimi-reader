@@ -14,6 +14,7 @@ import com.emogoth.android.phone.mimi.db.DatabaseUtils.applySingleSchedulers
 import com.emogoth.android.phone.mimi.db.HiddenThreadTableConnection
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection
+import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.MimiUtil
 import io.reactivex.Single
 import io.reactivex.exceptions.UndeliverableException
@@ -30,6 +31,7 @@ open class MimiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        Sites.load(this)
 
         handleRxExceptions()
         PreferenceMigration.migrate(this)
