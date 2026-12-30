@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.widget.Toast
@@ -123,7 +124,7 @@ class DeletePostDialog : DialogFragment() {
     private fun copy(password: String) {
         val clip = ClipData.newPlainText(getString(R.string.delete_post_password), password)
         // Newer versions of Android show what was copied, unless told not to.
-        clip.description.extras = PersistableBundle().apply { putBoolean(SENSITIVE, true) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) clip.description.extras = PersistableBundle().apply { putBoolean(SENSITIVE, true) }
         (requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
         Toast.makeText(requireContext(), R.string.delete_post_password_copied, Toast.LENGTH_LONG).show()
     }
