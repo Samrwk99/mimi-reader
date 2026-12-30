@@ -5,6 +5,7 @@ import com.emogoth.android.phone.mimi.site.TextRules
 import com.google.gson.JsonObject
 import com.mimireader.chanlib.models.ChanBoard
 import com.mimireader.chanlib.models.ChanPost
+import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -166,6 +167,22 @@ class FutabaEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         throw refused(draft.board, text.take(300))
     }
 
+    // ---- deleting
+
+    // The form on the site's own page takes a few more characters than it says.
+    override fun passwords(full: String): List<String> = listOf(full.take(MAX_PASSWORD), full.take(MAX_FORM_PASSWORD)).distinct()
+
+    override fun delete(board: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?) {
+        val url = base(board).newBuilder().addPathSegment("futaba.php").addQueryParameter("guid", "on").build()
+        val body = FormBody.Builder().add("responsemode", "ajax").add("pwd", password).add("onlyimgdel", "")
+                .add(postId.toString(), "delete").add("mode", "usrdel").build()
+        val reply = http.send(url, body, threadUrl(board, threadId), charset = JAPANESE, repeatable = true)
+        val text = plain(reply.text)
+        if (text == "ok") return
+        if (text.isEmpty() || reply.code >= 500) throw DeletionUnclearException()
+        throw notDeleted(board, text.take(300))
+    }
+
     companion object {
         /** Windows' version of Shift_JIS, which has the extra characters people really use. */
         internal val JAPANESE: Charset = try {
@@ -175,6 +192,7 @@ class FutabaEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         }
         private const val DATE_LENGTH = 20
         private const val MAX_PASSWORD = 8
+        private const val MAX_FORM_PASSWORD = 12
         private const val NO_SUBJECT = "無念"
         private val BOARD_ADDRESS = Regex("^/([^/]+)/futaba\\.htm$")
         private val THREAD_LINK = Regex("res/(\\d+)\\.htm")

@@ -2,6 +2,7 @@ package com.emogoth.android.phone.mimi.site.engine
 
 import com.emogoth.android.phone.mimi.fourchan.PostingProtocol
 import com.emogoth.android.phone.mimi.site.TextRules
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.mimireader.chanlib.models.ChanBoard
 import com.mimireader.chanlib.models.ChanPost
@@ -330,6 +331,49 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
             "hashBan" -> throw refused(draft.board, "The site doesn't allow this file")
             "maintenance" -> throw refused(draft.board, "The site is down for maintenance")
             else -> throw refused(draft.board, data.asTextOrNull() ?: json.text("error"))
+        }
+    }
+
+    // ---- deleting
+
+    override fun passwords(full: String): List<String> = listOf(full.take(MAX_PASSWORD))
+
+    override fun delete(board: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?) {
+        val reply = if (old) {
+            val posting = JsonObject().apply {
+                addProperty("board", board)
+                addProperty("thread", threadId.toString())
+                if (postId != threadId) addProperty("post", postId.toString())
+            }
+            val parameters = JsonObject().apply {
+                addProperty("password", password)
+                add("postings", JsonArray().apply { add(posting) })
+            }
+            http.send(http.resolve("/.api/deleteContent").toHttpUrl(), OldLynxChanPost(null, http.cookie("bypass"), parameters),
+                    threadUrl(board, threadId), repeatable = true)
+        } else {
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("action", "delete")
+                    .addFormDataPart("confirmation", "true")
+                    .addFormDataPart("password", password)
+                    .addFormDataPart(if (postId == threadId) "$board-$threadId" else "$board-$threadId-$postId", "true")
+                    .build()
+            send(null, "contentActions", body, repeatable = true)
+        }
+        val json = reply.json.asObjectOrNull()
+                ?: throw if (reply.code == 200 || reply.code >= 500) DeletionUnclearException() else unclear(board, reply)
+        val data = json.get("data")
+        when (json.text("status")) {
+            "ok" -> {
+                val counts = data.asObjectOrNull() ?: throw DeletionUnclearException()
+                // It says "ok" to a wrong password as well, having deleted nothing.
+                if (counts.int("removedThreads") + counts.int("removedPosts") <= 0) {
+                    throw WrongPasswordException("The site didn't find a post with this number and password.")
+                }
+            }
+            "banned" -> throw refused(board, "You are banned. " + data.asObjectOrNull()?.text("reason").orEmpty())
+            "maintenance" -> throw refused(board, "The site is down for maintenance")
+            else -> throw notDeleted(board, data.asTextOrNull() ?: json.text("error"))
         }
     }
 

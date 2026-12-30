@@ -1,7 +1,9 @@
 package com.emogoth.android.phone.mimi.fourchan;
 
+import com.emogoth.android.phone.mimi.site.engine.DeletionUnclearException;
 import com.emogoth.android.phone.mimi.site.engine.PostRefusedException;
 import com.emogoth.android.phone.mimi.site.engine.PostUnconfirmedException;
+import com.emogoth.android.phone.mimi.site.engine.WrongPasswordException;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -98,6 +100,19 @@ public final class PostingProtocol {
     public static final class Receipt {
         public final long thread, post;
         public Receipt(long thread, long post) { this.thread = thread == 0 ? post : thread; this.post = post; }
+    }
+    /** Returns when the site has deleted the post. It answers with a page either way. */
+    public static void checkDeleted(int code, String html) throws IOException {
+        final String error = FourChanHtmlParser.parsePostError(html);
+        if (error != null) {
+            final String text = error.substring(0, Math.min(1000, error.length()));
+            throw text.toLowerCase(java.util.Locale.ROOT).contains("password")
+                    ? new WrongPasswordException(text) : new PostRefusedException(text, null);
+        }
+        final String title = org.jsoup.Jsoup.parse(html).title();
+        if (title.contains("Banned")) throw new PostRefusedException("You can't delete posts while you are banned.", null);
+        if (code >= 400 && code < 500) throw new PostRefusedException("The site answered with error " + code, null);
+        if (code != 200 || !title.startsWith("Updating index")) throw new DeletionUnclearException();
     }
     public static Receipt parseResponse(Response<ResponseBody> response) throws IOException {
         ResponseBody body = response.isSuccessful() ? response.body() : response.errorBody();

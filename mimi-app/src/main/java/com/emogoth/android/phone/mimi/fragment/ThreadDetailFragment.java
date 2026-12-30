@@ -25,6 +25,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.text.Editable;
 import android.text.TextUtils;
+import android.text.format.DateUtils;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.util.TypedValue;
@@ -67,6 +68,7 @@ import com.emogoth.android.phone.mimi.autorefresh.ThreadRefresher;
 import com.emogoth.android.phone.mimi.db.BoardTableConnection;
 import com.emogoth.android.phone.mimi.db.DatabaseUtils;
 import com.emogoth.android.phone.mimi.db.HistoryTableConnection;
+import com.emogoth.android.phone.mimi.dialog.DeletePostDialog;
 import com.emogoth.android.phone.mimi.dialog.RepliesDialog;
 import com.emogoth.android.phone.mimi.exceptions.ChanPostException;
 import com.emogoth.android.phone.mimi.interfaces.ContentInterface;
@@ -173,6 +175,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     private Toolbar toolbar;
 
     private final Handler lastReadHandler = new Handler();
+    private final Handler timeHandler = new Handler();
+    private final Runnable timeUpdate = this::updateTimes;
     private LastReadRunnable lastReadRunnable;
 
     private Snackbar postingSnackbar;
@@ -314,6 +318,13 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         }
 
         setupRepliesDialog();
+        threadListAdapter.setOnDeletePost(post -> {
+            final FragmentManager manager = getChildFragmentManager();
+            if (manager.isStateSaved() || manager.findFragmentByTag(DeletePostDialog.TAG) != null) return;
+            DeletePostDialog.create(boardName, threadId, post.getNo(), post.getTime()).show(manager, DeletePostDialog.TAG);
+        });
+        getChildFragmentManager().setFragmentResultListener(DeletePostDialog.RESULT, getViewLifecycleOwner(),
+                (key, result) -> onPostDeleted(result.getLong(DeletePostDialog.POST)));
         threadListAdapter.setOnExtraFileClickListener(() -> startPositionPending = false);
         if (getActivity() instanceof ThumbnailClickListener) {
             final ThumbnailClickListener listener = (ThumbnailClickListener) getActivity();
@@ -347,6 +358,18 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
         } else {
             Log.w(LOG_TAG, "No board name for thread " + threadId);
         }
+    }
+
+    private void onPostDeleted(long postId) {
+        if (postId == threadId) {
+            // What is on screen can still be read, like any thread that is gone.
+            setThreadRemoved(true);
+            return;
+        }
+        // An older copy of the thread, with one more post, would otherwise not make way.
+        viewModel.removePost(postId);
+        currentThread.getPosts().removeIf(post -> post.getNo() == postId);
+        threadListAdapter.removePost(postId);
     }
 
     private void initPosts() {
@@ -816,6 +839,9 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
             swipeRefreshLayout.setRefreshing(true);
         }
 
+        // Also when there turn out to be no new posts.
+        updateTimes();
+
         RxUtil.safeUnsubscribe(threadSubscription);
         threadSubscription = refreshObservable()
                 .subscribe(chanThread -> {
@@ -826,6 +852,8 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                     } else {
                         hideErrorMessage();
                         setThreadRemoved(ThreadRefresher.isGone(chanThread));
+                        // An automatic refresh can bring a post before it is known to be the user's.
+                        if (threadListAdapter != null) threadListAdapter.setUserPosts(viewModel.getUserPosts());
                         if (chanThread.getPosts().size() > 0) {
                             showContent();
                         } else if (showLoading) {
@@ -837,6 +865,13 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
                 }, this::onErrorResponse);
 
         swipeRefreshLayout.setRefreshing(false);
+    }
+
+    private void updateTimes() {
+        if (threadListAdapter != null) threadListAdapter.updateTimes();
+        // Automatic refreshes don't come by here.
+        timeHandler.removeCallbacks(timeUpdate);
+        if (isResumed()) timeHandler.postDelayed(timeUpdate, DateUtils.MINUTE_IN_MILLIS);
     }
 
     private Single<ChanThread> refreshObservable() {
@@ -1308,10 +1343,17 @@ public class ThreadDetailFragment extends MimiFragmentBase implements
     public void onResume() {
         super.onResume();
 
+        updateTimes();
         fetchIfPending();
         siteCheck.onShown(false);
         openPendingReply();
         RefreshScheduler2.addThread(boardName, threadId);
+    }
+
+    @Override
+    public void onPause() {
+        timeHandler.removeCallbacks(timeUpdate);
+        super.onPause();
     }
 
     @Override

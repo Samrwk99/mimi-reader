@@ -1,5 +1,8 @@
 package com.emogoth.android.phone.mimi.site
 
+import com.emogoth.android.phone.mimi.site.engine.Captcha
+import com.emogoth.android.phone.mimi.site.engine.CaptchaAnswer
+import com.emogoth.android.phone.mimi.site.engine.PostRefusedException
 import com.mimireader.chanlib.ChanConnector
 import com.mimireader.chanlib.models.ChanPost
 import com.mimireader.chanlib.util.CommentParser
@@ -43,6 +46,21 @@ abstract class Site {
     abstract fun postUrl(boardName: String, threadId: Long, postId: Long): String
 
     abstract fun reportUrl(boardName: String, threadId: Long, postId: Long): String
+
+    // Deleting the user's own posts. Everything that isn't a property blocks.
+
+    /** False when the site has no way for users to delete their posts. */
+    open val canDelete: Boolean get() = false
+
+    /** What the password of a post may look like on this site, likeliest first. */
+    open fun passwords(full: String): List<String> = emptyList()
+
+    /** What the site asks for before it deletes something. */
+    open fun deleteCaptcha(boardName: String, threadId: Long): Captcha = Captcha.None
+
+    /** Returns once the site says that the post is gone, and throws what it said otherwise. */
+    open fun delete(boardName: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?): Unit =
+            throw PostRefusedException("This site doesn't let users delete their posts.")
 
     /** Whether the reply form can hide a file behind a spoiler. 4chan decides per board instead. */
     open val hasSpoilers: Boolean get() = false

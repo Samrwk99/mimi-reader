@@ -1,11 +1,14 @@
 package com.emogoth.android.phone.mimi.site
 
+import com.emogoth.android.phone.mimi.site.engine.Captcha
+import com.emogoth.android.phone.mimi.site.engine.CaptchaAnswer
 import com.emogoth.android.phone.mimi.site.engine.EngineType
 import com.emogoth.android.phone.mimi.site.engine.SiteConfig
 import com.emogoth.android.phone.mimi.site.engine.SiteDetector
 import com.emogoth.android.phone.mimi.site.engine.SiteEngine
 import com.emogoth.android.phone.mimi.site.engine.SiteFiles
 import com.emogoth.android.phone.mimi.site.engine.SiteHttp
+import com.emogoth.android.phone.mimi.util.HttpClientFactory
 import com.emogoth.android.phone.mimi.util.InvalidApiResponseException
 import com.mimireader.chanlib.ChanConnector
 import com.mimireader.chanlib.models.ArchivedChanThread
@@ -104,6 +107,16 @@ class AddedSite(config: SiteConfig, private val onConfigChanged: (SiteConfig) ->
 
     /** The page with the site's own reply form. */
     fun formUrl(boardName: String, threadId: Long): String = addresses.formUrl(BoardName.path(boardName), threadId)
+
+    override val canDelete: Boolean get() = addresses.canDelete
+
+    override fun passwords(full: String): List<String> = addresses.passwords(full)
+
+    override fun deleteCaptcha(boardName: String, threadId: Long): Captcha =
+            engine(HttpClientFactory.getInstance().client).deleteCaptcha(BoardName.path(boardName), threadId)
+
+    override fun delete(boardName: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?) =
+            engine(HttpClientFactory.getInstance().client).delete(BoardName.path(boardName), threadId, postId, password, answer)
 
     override val hasSpoilers: Boolean
         get() = config.engine != EngineType.FUTABA && config.engine != EngineType.DVACH

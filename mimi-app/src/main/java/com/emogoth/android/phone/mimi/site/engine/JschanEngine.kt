@@ -8,6 +8,7 @@ import com.mimireader.chanlib.models.ChanBoard
 import com.mimireader.chanlib.models.ChanPost
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.FormBody
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import retrofit2.HttpException
@@ -101,7 +102,10 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         most = settings?.takeIf { it.has("maxFiles") }?.let { board to it.int("maxFiles") }
         val mode = settings?.int("captchaMode") ?: 0
         val needed = captchaDemanded(board) || mode >= 2 || mode == 1 && threadId <= 0
-        if (!needed) return Captcha.None
+        return if (needed) picture(board, threadId) else Captcha.None
+    }
+
+    private fun picture(board: String, threadId: Long): Captcha {
         val image = try {
             http.bytes(http.url("captcha"))
         } catch (e: HttpException) {
@@ -155,17 +159,45 @@ class JschanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         if (json != null && number > 0 && reply.code < 400) {
             return PostingProtocol.Receipt(if (draft.threadId > 0) draft.threadId else number, number)
         }
-        val words = json?.let {
-            (listOfNotNull(it.text("message"), it.text("error"), it.text("title")).take(1) +
-                    it.list("messages").mapNotNull { line -> line.asTextOrNull() } +
-                    it.list("errors").mapNotNull { line -> line.asTextOrNull() }).joinToString(" ")
-        } ?: org.jsoup.Jsoup.parse(reply.text).text().take(300)
+        val words = words(reply)
         if (reply.code < 400 && words.isBlank()) throw PostUnconfirmedException()
         if (json == null && reply.code >= 500) throw unclear(draft.board, reply)
         if (words.contains("bypass", ignoreCase = true)) {
             throw refused(draft.board, "The site wants an extra check before you can post.", http.resolve("/bypass.html"))
         }
         throw refused(draft.board, words.ifBlank { "The site answered with error ${reply.code}" })
+    }
+
+    private fun words(reply: Reply): String = reply.json.asObjectOrNull()?.let {
+        (listOfNotNull(it.text("message"), it.text("error"), it.text("title")).take(1) +
+                it.list("messages").mapNotNull { line -> line.asTextOrNull() } +
+                it.list("errors").mapNotNull { line -> line.asTextOrNull() }).joinToString(" ")
+    } ?: org.jsoup.Jsoup.parse(reply.text).text().take(300)
+
+    // ---- deleting
+
+    // The site's own page allows more than the app sends.
+    override fun passwords(full: String): List<String> = listOf(full.take(MAX_PASSWORD), full).distinct()
+
+    /** Wanted for every deletion, also on boards that don't want one for posts. */
+    override fun deleteCaptcha(board: String, threadId: Long): Captcha {
+        val settings = http.json(http.url(board, "settings.json")).asObjectOrNull()
+        // Better said now than after a captcha.
+        if (settings != null && settings.has("userPostDelete") && !settings.flag("userPostDelete")) {
+            throw PostRefusedException("This board doesn't let users delete their posts.")
+        }
+        return picture(board, threadId)
+    }
+
+    override fun delete(board: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?) {
+        val body = FormBody.Builder().add("checkedposts", postId.toString()).add("delete", "1").add("postpassword", password)
+        answer?.values?.forEach { body.add("captcha", it) }
+        val reply = http.send(http.url("forms", "board", board, "actions"), body.build(), threadUrl(board, threadId),
+                mapOf("x-using-xhr" to "true"))
+        val json = reply.json.asObjectOrNull()
+        if (json != null && reply.code < 400) return
+        if (json == null && (reply.code < 400 || reply.code >= 500)) throw DeletionUnclearException()
+        throw notDeleted(board, words(reply).ifBlank { "The site answered with error ${reply.code}" })
     }
 
     private companion object {

@@ -17,6 +17,12 @@ object PostTableConnection {
                 ?: Single.just(emptyList())
     }
 
+    /** For a post that was deleted on the site. */
+    @JvmStatic
+    fun removePost(boardName: String, threadId: Long, postId: Long): Single<Boolean> = DatabaseUtils.singleOnIo {
+        (SiteStorage.forBoard(boardName)?.posts()?.deletePost(boardName, threadId, postId) ?: 0) > 0
+    }
+
     @JvmStatic
     fun watchThread(boardName: String, threadId: Long): Flowable<List<Post>> {
         val posts = SiteStorage.forBoard(boardName)?.posts() ?: return Flowable.just(emptyList())

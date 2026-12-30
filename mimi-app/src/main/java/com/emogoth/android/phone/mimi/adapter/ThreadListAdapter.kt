@@ -130,9 +130,26 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
         return MimiUtil.findPostPositionById(foundPostId, items)
     }
 
+    /** Only the thread screen offers this, for the user's own posts. */
+    fun interface DeleteListener {
+        fun onDelete(post: ChanPost)
+    }
+
+    var onDeletePost: DeleteListener? = null
+
+    fun removePost(postId: Long) {
+        val position = items.indexOfFirst { it.no == postId }
+        if (position < 0) return
+        reset(items.filterNot { it.no == postId })
+        userPosts.remove(postId)
+        notifyItemRemoved(position)
+    }
+
     fun setUserPosts(posts: List<Long>) {
+        val before = userPosts.toSet()
         userPosts.clear()
         userPosts.addAll(posts)
+        items.forEachIndexed { i, post -> if ((post.no in before) != (post.no in posts)) notifyItemChanged(i) }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
@@ -197,6 +214,19 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             VIEW_TOP_LIST_ITEM
         } else {
             VIEW_NORMAL_LIST_ITEM
+        }
+    }
+
+    /** Posts say how long ago they were made, which goes on while the thread is open. */
+    fun updateTimes() {
+        if (items.isNotEmpty()) notifyItemRangeChanged(0, items.size, TIME_ONLY)
+    }
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isEmpty() || payloads.any { it != TIME_ONLY }) {
+            super.onBindViewHolder(holder, position, payloads)
+        } else {
+            (holder as ViewHolder).postTime.text = relativeTime(items[position])
         }
     }
 
@@ -301,6 +331,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             val unclaimMenuItem = menu.menu.findItem(R.id.unclaim_menu_item)
             claimMenuItem.isVisible = !usersPost
             unclaimMenuItem.isVisible = usersPost
+            menu.menu.findItem(R.id.delete_post_menu_item).isVisible = usersPost && site.canDelete && onDeletePost != null
             val imageInfoItem = menu.menu.findItem(R.id.image_info_menu_item)
             if (imageUrl == null && imageInfoItem != null) {
                 imageInfoItem.isVisible = false
@@ -327,6 +358,10 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
                     }
                     R.id.unclaim_menu_item -> {
                         setPostOwner(postItem, false)
+                        return@setOnMenuItemClickListener true
+                    }
+                    R.id.delete_post_menu_item -> {
+                        onDeletePost?.onDelete(postItem)
                         return@setOnMenuItemClickListener true
                     }
                     R.id.copy_text -> {
@@ -833,6 +868,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     }
 
     companion object {
+        private const val TIME_ONLY = "time"
         private val LOG_TAG = ThreadListAdapter::class.java.simpleName
         const val VIEW_TOP_LIST_ITEM = 11
         const val VIEW_NORMAL_LIST_ITEM = 12

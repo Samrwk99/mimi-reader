@@ -96,6 +96,7 @@ import com.emogoth.android.phone.mimi.site.engine.PostRefusedException;
 import com.bumptech.glide.Glide;
 import com.emogoth.android.phone.mimi.site.engine.SiteEngine;
 import com.emogoth.android.phone.mimi.site.engine.SitePageNeededException;
+import com.emogoth.android.phone.mimi.util.PostPassword;
 import com.emogoth.android.phone.mimi.util.MimiPrefs;
 import com.emogoth.android.phone.mimi.util.QuietPost;
 import com.emogoth.android.phone.mimi.util.SiteForm;
@@ -742,23 +743,13 @@ public class PostFragment extends BottomSheetDialogFragment {
                 }, error -> Log.w(LOG_TAG, "Could not record posted ID locally"));
     }
 
-    private String deletePassword() {
-        android.content.SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(requireContext());
-        String password = prefs.getString("posting_delete_password", null);
-        if (password == null) {
-            password = java.util.UUID.randomUUID().toString();
-            prefs.edit().putString("posting_delete_password", password).apply();
-        }
-        return password;
-    }
-
     private void post() {
         Map<String, Object> params = new HashMap<>();
         if (!TextUtils.isEmpty(name)) params.put("name", name);
         if (!TextUtils.isEmpty(email)) params.put("email", email);
         if (!TextUtils.isEmpty(subject)) params.put("sub", subject);
         params.put("com", comment == null ? "" : comment);
-        params.put("pwd", deletePassword());
+        params.put("pwd", PostPassword.get(requireContext()));
         params.put("mode", "regist");
         if (selectedFlag != null) params.put("flag", selectedFlag);
         if (spoilerValue != null) params.put("spoiler", spoilerValue);
@@ -1295,7 +1286,7 @@ public class PostFragment extends BottomSheetDialogFragment {
 
     private Draft draft(List<File> files) {
         return new Draft(BoardName.path(boardName), isNewPost ? 0 : threadId, orEmpty(name), orEmpty(email),
-                orEmpty(subject), orEmpty(comment), deletePassword(), files, spoilerValue != null, orEmpty(selectedFlag));
+                orEmpty(subject), orEmpty(comment), PostPassword.get(requireContext()), files, spoilerValue != null, orEmpty(selectedFlag));
     }
 
     private static String orEmpty(String text) {

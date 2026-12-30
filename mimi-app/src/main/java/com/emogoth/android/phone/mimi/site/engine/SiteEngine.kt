@@ -49,6 +49,12 @@ class CaptchaAnswer(val id: String, val values: List<String>)
 /** The site said no. [page] is where the user can sort it out, when the site has such a page. */
 open class PostRefusedException(message: String, val page: String? = null) : IOException(message)
 
+/** The site has the post, but it was made with another password. */
+class WrongPasswordException(message: String) : PostRefusedException(message)
+
+/** The site answered, but not in a way that shows whether the post is gone. */
+class DeletionUnclearException : IOException("The site didn’t say whether the post was deleted.")
+
 /** Nothing was posted, because the site wants a captcha first, or another one. */
 class CaptchaWantedException(message: String) : PostRefusedException(message)
 
@@ -105,6 +111,29 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
             maxFiles(board, threadId)?.takeIf { count > it }?.let(::tooManyFiles)
 
     abstract fun post(draft: Draft, answer: CaptchaAnswer?): PostingProtocol.Receipt
+
+    // ---- deleting
+
+    /** False when the site has no way for users to delete their posts. */
+    open val canDelete: Boolean get() = true
+
+    /**
+     * What a post's password may look like on the site, likeliest first. Sites only keep the start of
+     * a long one, and how much depends on the software and on the form the post was sent with.
+     */
+    abstract fun passwords(full: String): List<String>
+
+    /** Most sites delete without one. */
+    open fun deleteCaptcha(board: String, threadId: Long): Captcha = Captcha.None
+
+    /** Returns once the site says that the post is gone. The first post takes the whole thread with it. */
+    abstract fun delete(board: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?)
+
+    protected fun notDeleted(board: String, message: String?): PostRefusedException {
+        val text = plain(message)
+        return if (PASSWORD.containsMatchIn(text)) WrongPasswordException(text.take(MAX_MESSAGE))
+                else refused(board, text.ifEmpty { "The site refused to delete the post" })
+    }
 
     /** Called when something worth remembering about the site was learned from its pages. */
     var onConfigChanged: (((SiteConfig) -> SiteConfig) -> Unit)? = null
@@ -184,6 +213,8 @@ abstract class SiteEngine(@Volatile var config: SiteConfig, protected val http: 
                 ".g-recaptcha[data-sitekey]" to Captcha.Provider.RECAPTCHA)
         const val MAX_MESSAGE = 1000
         const val MAX_QUOTE = 150
+        // Sites answer in their own language.
+        val PASSWORD = Regex("password|пароль|contraseña|mot de passe|passwor[dt]|hasło|senha|パスワード|削除キー", RegexOption.IGNORE_CASE)
         val TERMS = Regex("disclaimer|terms|/tos", RegexOption.IGNORE_CASE)
     }
 }

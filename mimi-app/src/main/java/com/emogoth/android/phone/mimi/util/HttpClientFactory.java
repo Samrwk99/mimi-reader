@@ -300,7 +300,7 @@ public class HttpClientFactory {
                 }).addInterceptor(chain -> {
                     Request request = chain.request();
                     if (!request.url().isHttps() || request.url().port() != 443 || !"sys.4chan.org".equals(request.url().host())
-                            || !request.url().encodedPath().matches("/[a-z0-9]{1,16}/post")) throw new IOException("Invalid posting destination");
+                            || !request.url().encodedPath().matches("/[a-z0-9]{1,16}/(?:post|imgboard\\.php)")) throw new IOException("Invalid posting destination");
                     return chain.proceed(request.newBuilder().header("User-Agent", userAgent)
                             .header("Origin", "https://boards.4chan.org").header("Referer", referer).build());
                 }).addNetworkInterceptor(chain -> chain.proceed(chain.request().newBuilder()

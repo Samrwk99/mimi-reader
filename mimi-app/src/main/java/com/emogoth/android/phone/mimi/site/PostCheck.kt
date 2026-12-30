@@ -170,11 +170,14 @@ class PostCheck(private val load: (PostAttempt) -> List<ChanPost> = ::loadPosts,
                 if (threadId > 0) PostTableConnection.fetchThread(boardName, threadId).blockingGet().maxOfOrNull { it.postId } ?: 0
                 else CatalogTableConnection.fetchPosts(boardName).map(CatalogTableConnection.convertDbPostsToChanPosts()).blockingGet().maxOfOrNull { it.no } ?: 0
 
-        private fun loadPosts(attempt: PostAttempt): List<ChanPost> {
-            val connector = Sites.of(attempt.boardName).connector(HttpClientFactory.getInstance().client)
-            return if (attempt.threadId > 0) connector.fetchThread(attempt.boardName, attempt.threadId, FORCE_NETWORK).blockingGet().posts
-            else connector.fetchCatalog(attempt.boardName).blockingGet().posts
-        }
+        private fun loadPosts(attempt: PostAttempt): List<ChanPost> =
+                if (attempt.threadId > 0) loadThread(attempt.boardName, attempt.threadId)
+                else Sites.of(attempt.boardName).connector(HttpClientFactory.getInstance().client).fetchCatalog(attempt.boardName).blockingGet().posts
+
+        /** The thread as the site has it now. Blocks. */
+        internal fun loadThread(boardName: String, threadId: Long): List<ChanPost> =
+                Sites.of(boardName).connector(HttpClientFactory.getInstance().client)
+                        .fetchThread(boardName, threadId, FORCE_NETWORK).blockingGet().posts
 
         private fun knownPosts(attempt: PostAttempt): Collection<Long> =
                 if (attempt.threadId <= 0) emptyList()

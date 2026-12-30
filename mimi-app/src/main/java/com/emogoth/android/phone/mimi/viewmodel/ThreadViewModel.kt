@@ -75,6 +75,11 @@ class ThreadViewModel(val boardName: String, val threadId: Long) : ViewModel() {
         return Single.just(false)
     }
 
+    /** The user deleted this post on the site. */
+    fun removePost(postId: Long) {
+        thread.posts.removeAll { it.no == postId }
+    }
+
     fun setBookmarked(bookmarked: Boolean): Single<Boolean> {
         this.bookmarked = bookmarked
         return dataSource.updateHistoryBookmark(boardName, threadId, bookmarked)

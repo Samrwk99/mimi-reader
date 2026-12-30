@@ -24,6 +24,9 @@ abstract class PostAccess : BaseDao<Post>() {
     @Query("DELETE FROM ${MimiDatabase.POSTS_TABLE} WHERE ${Post.THREAD_ID} = :threadId AND +${Post.BOARD_NAME} = :boardName")
     abstract fun deleteThread(boardName: String, threadId: Long)
 
+    @Query("DELETE FROM ${MimiDatabase.POSTS_TABLE} WHERE ${Post.THREAD_ID} = :threadId AND ${Post.POST_ID} = :postId AND +${Post.BOARD_NAME} = :boardName")
+    abstract fun deletePost(boardName: String, threadId: Long, postId: Long): Int
+
     @Transaction
     open fun deleteThreads(threads: List<SavedThread>) {
         threads.forEach { deleteThread(it.boardName, it.threadId) }

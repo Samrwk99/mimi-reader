@@ -11,6 +11,7 @@ import com.emogoth.android.phone.mimi.db.PostTableConnection
 import com.emogoth.android.phone.mimi.db.UserPostTableConnection
 import com.emogoth.android.phone.mimi.db.models.Archive
 import com.emogoth.android.phone.mimi.db.models.ArchivedPost
+import com.emogoth.android.phone.mimi.site.DeletedPosts
 import com.emogoth.android.phone.mimi.site.Sites
 import com.emogoth.android.phone.mimi.util.ArchivesManager
 import com.emogoth.android.phone.mimi.util.HttpClientFactory
@@ -111,6 +112,7 @@ open class ChanDataSource {
                     onLoaded: ((ChanThread) -> Unit)? = null): Single<ChanThread> {
         return request(boardName) { it.fetchThread(boardName, threadId, ChanConnector.CACHE_DEFAULT) }
                 .onErrorResumeNext { throwable: Throwable -> fetchArchivesOrError(boardName, threadId, throwable).first(ErrorChanThread(ChanThread(boardName, threadId, Collections.emptyList()), throwable)) }
+                .map(DeletedPosts::leaveOut)
                 .flatMap { chanThread ->
                     if (onLoaded != null && chanThread !is ErrorChanThread && chanThread !is ArchivedChanThread && chanThread.posts.isNotEmpty()) {
                         onLoaded(chanThread)

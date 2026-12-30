@@ -118,6 +118,14 @@ class DvachEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http)
         return PostingProtocol.Receipt(if (draft.threadId > 0) draft.threadId else number, number)
     }
 
+    /** Only its moderators can. */
+    override val canDelete: Boolean get() = false
+
+    override fun passwords(full: String): List<String> = emptyList()
+
+    override fun delete(board: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?): Unit =
+            throw PostRefusedException("This site doesn't let users delete their posts.")
+
     private companion object {
         const val TYPE = "2chcaptcha"
         const val MAX_FILES = 4

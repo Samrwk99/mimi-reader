@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.mimireader.chanlib.models.ChanBoard
 import com.mimireader.chanlib.models.ChanPost
 import io.reactivex.schedulers.Schedulers
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -386,8 +387,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         val json = reply.json.asObjectOrNull()
         if (config.id == EIGHT_KUN && (EIGHT_KUN_CHECK.containsMatchIn(reply.text)
                         || json?.text("error")?.contains("captcha", ignoreCase = true) == true)) {
-            throw PostRefusedException("8kun asks everyone for a captcha once a day. Open its page, solve it, then send again.",
-                    "$EIGHT_KUN_POSTING/captcha-post.php")
+            throw eightKunCheck()
         }
         if (json == null) {
             val message = org.jsoup.Jsoup.parse(reply.text).select("h1 ~ h2, h2").firstOrNull()?.text()
@@ -404,6 +404,51 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         if (post <= 0) throw PostUnconfirmedException()
         return PostingProtocol.Receipt(thread, post)
     }
+
+    // ---- deleting
+
+    // The first is what the form allows, the second what the database keeps when a form allows more.
+    override fun passwords(full: String): List<String> = listOf(full.take(MAX_PASSWORD), full.take(MAX_SAVED_PASSWORD), full).distinct()
+
+    override fun delete(board: String, threadId: Long, postId: Long, password: String, answer: CaptchaAnswer?) {
+        val url = threadUrl(board, threadId)
+        // Its address differs between sites. When the page can't be read, the usual one is as good a guess as any.
+        val form = try {
+            http.page(url.toHttpUrl()).selectFirst("form[name=postcontrols]")
+        } catch (e: BrowserCheckException) {
+            throw e
+        } catch (e: IOException) {
+            null
+        } catch (e: HttpException) {
+            null
+        }
+        val action = if (config.id == EIGHT_KUN) "$EIGHT_KUN_POSTING/delete_post.php"
+                else form?.absUrl("action").orEmpty().ifEmpty { http.resolve("/post.php") }
+        val fields = FormBody.Builder()
+                .add("board", form?.selectFirst("input[type=hidden][name=board]")?.`val`().orEmpty().ifEmpty { board })
+                .add("delete_$postId", "on")
+                .add("password", password)
+                .add("delete", "Delete")
+                .add("json_response", "1")
+                .build()
+        val reply = http.send(action.toHttpUrl(), fields, url, repeatable = true)
+        val json = reply.json.asObjectOrNull()
+        if (json != null) {
+            if (json.flag("success")) return
+            if (config.id == EIGHT_KUN && EIGHT_KUN_CHECK.containsMatchIn(reply.text)) throw eightKunCheck()
+            throw notDeleted(board, json.text("error"))
+        }
+        val page = org.jsoup.Jsoup.parse(reply.text)
+        // Without data as an answer, sites go back to the board. That is no error, but no promise either.
+        if (page.selectFirst("form[name=postcontrols], form[name=post]") != null) throw DeletionUnclearException()
+        val message = page.selectFirst("h1 ~ h2, h2")?.text()
+        throw if (!message.isNullOrBlank()) notDeleted(board, message)
+                else if (reply.code < 400 || reply.code >= 500) DeletionUnclearException() else unclear(board, reply)
+    }
+
+    private fun eightKunCheck() = PostRefusedException(
+            "8kun asks everyone for a captcha once a day. Open its page, solve it, then send again.",
+            "$EIGHT_KUN_POSTING/captcha-post.php")
 
     companion object {
         const val EIGHT_KUN = "8kun.top"
@@ -433,6 +478,7 @@ class VichanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, http
         private const val SCRIPTED_ANSWER = "captcha-response"
         // What every known form of this software allows.
         private const val MAX_PASSWORD = 18
+        private const val MAX_SAVED_PASSWORD = 20
         private val HCAPTCHA_KEY = Regex("hcaptcha\\.render\\([^)]{0,200}?sitekey:\\s*[\"']([0-9a-fA-F-]+)[\"']")
         private val INLINE_IMAGE = Regex("data:image/[a-z+]+;base64,([A-Za-z0-9+/=\\s]+)")
         private val THREAD_AND_POST = Regex("/(?:res|thread)/(\\d+)[^#]*(?:#q?(\\d+))?")
