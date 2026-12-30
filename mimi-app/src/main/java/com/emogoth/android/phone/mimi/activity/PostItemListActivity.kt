@@ -98,10 +98,8 @@ class PostItemListActivity : MimiActivity(), BoardItemClickListener, View.OnClic
             }
         })
         fab_add_content.hide()
-        if (mimi_toolbar != null) {
-            mimi_toolbar.setNavigationOnClickListener(this)
-            toolbar = mimi_toolbar
-        }
+        mimi_toolbar.setNavigationOnClickListener(this)
+        toolbar = mimi_toolbar
         val extras = intent.extras
         if (extras != null) {
             boardName = extras.getString(Extras.EXTRAS_BOARD_NAME)
@@ -275,9 +273,7 @@ class PostItemListActivity : MimiActivity(), BoardItemClickListener, View.OnClic
     }
 
     override fun setExpandedToolbar(expanded: Boolean, animate: Boolean) {
-        if (appbar != null) {
-            appbar.setExpanded(expanded, animate)
-        }
+        appbar.setExpanded(expanded, animate)
     }
 
     override val pageName: String

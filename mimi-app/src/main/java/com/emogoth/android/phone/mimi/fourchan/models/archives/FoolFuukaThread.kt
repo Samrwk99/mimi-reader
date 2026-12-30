@@ -16,6 +16,8 @@ class FoolFuukaThreadConverter(val thread: Map<String, FoolFuukaPosts>) : Archiv
             val threadPosts = threadEntry.value
             posts.add(toArchivedPost(threadPosts.op))
 
+            // Kotlin can't know it, but a thread without replies comes without this list.
+            @Suppress("SENSELESS_COMPARISON")
             if (threadPosts.posts != null) {
                 for (foolfuukaPost in threadPosts.posts) {
                     posts.add(toArchivedPost(foolfuukaPost.value))

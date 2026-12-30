@@ -93,7 +93,7 @@ class ThreadRefresher {
                 return 0
             }
             return posts.drop(firstNewPost).count { post ->
-                REPLY_LINK.findAll(post.com?.toString().orEmpty())
+                REPLY_LINK.findAll(post.com.orEmpty())
                         .any { it.groupValues[1].toLongOrNull() in userPostIds }
             }
         }

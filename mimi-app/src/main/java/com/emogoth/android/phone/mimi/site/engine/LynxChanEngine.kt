@@ -179,7 +179,7 @@ class LynxChanEngine(config: SiteConfig, http: SiteHttp) : SiteEngine(config, ht
         }
         val valid = pass?.flag("valid") == true
         // Got on the site's own page, but left before the page was done with it.
-        if (valid && pass?.has("validated") == true && !pass.flag("validated") && finishPass()) {
+        if (valid && pass.has("validated") && !pass.flag("validated") && finishPass()) {
             passWanted = false
             return false
         }

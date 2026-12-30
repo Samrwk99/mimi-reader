@@ -3,19 +3,29 @@ package com.emogoth.android.phone.mimi.view.gallery
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.graphics.drawable.Drawable
 import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.ProgressBar
+import androidx.appcompat.widget.AppCompatImageView
+import com.bumptech.glide.Glide
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import com.emogoth.android.phone.mimi.BuildConfig
 import com.emogoth.android.phone.mimi.R
+import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.databinding.ViewGalleryVideoErrorBinding
 import com.emogoth.android.phone.mimi.util.DownloadItem
 import com.emogoth.android.phone.mimi.util.DownloadListener
 import com.emogoth.android.phone.mimi.util.MimiPrefs
+import com.emogoth.android.phone.mimi.util.ThumbnailInstead
 import com.emogoth.android.phone.mimi.util.isFileGone
 import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
@@ -41,6 +51,7 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         private set
 
     private var errorBinding: ViewGalleryVideoErrorBinding? = null
+    private var thumbnailView: AppCompatImageView? = null
 
     private var eventListener: ((GalleryPageEvent) -> Unit)? = null
 
@@ -149,13 +160,22 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         eventListener?.invoke(GalleryPageEvent.CANNOT_SHOW)
     }
 
-    /** Says why the page is empty, with a Retry button unless the file is gone for good. */
+    /** Whether the site has a picture of this file, to show when the file itself can't be. */
+    protected val hasThumbnail: Boolean
+        get() = ThumbnailInstead.isUseful(downloadItem.thumbUrl, downloadItem.url)
+
+    /**
+     * Says why the file isn't there, with a Retry button. Its thumbnail takes its place when there is
+     * one, and then the button is offered for a lost file too, in case the site brings it back.
+     */
     protected fun showLoadError() {
         val gone = downloadError?.isFileGone() == true
+        viewModel.failures[downloadItem.id] = gone
         val binding = errorBinding ?: ViewGalleryVideoErrorBinding.inflate(LayoutInflater.from(context), this, false).also {
             it.videoExternalButton.visibility = View.GONE
             it.videoRetryButton.setOnClickListener {
                 downloadItem.file.delete()
+                onRetry()
                 retryDownload(byUser = true)
             }
             addView(it.root)
@@ -163,10 +183,44 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         }
         binding.videoErrorMessage.setText(if (gone) R.string.gallery_file_gone else R.string.gallery_file_not_loaded)
         binding.videoRetryButton.visibility = if (gone) View.GONE else View.VISIBLE
+        moveError(binding, Gravity.CENTER)
         binding.root.visibility = View.VISIBLE
+        if (hasThumbnail) showThumbnail(binding, gone)
+    }
+
+    private fun showThumbnail(binding: ViewGalleryVideoErrorBinding, gone: Boolean) {
+        val picture = thumbnailView ?: AppCompatImageView(context).also {
+            it.scaleType = ImageView.ScaleType.FIT_CENTER
+            it.setOnClickListener { closeGallery() }
+            thumbnailView = it
+            addView(it, indexOfChild(binding.root), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        }
+        val item = downloadItem
+        picture.visibility = View.INVISIBLE
+        Glide.with(MimiApplication.instance).load(item.thumbUrl).listener(object : RequestListener<Drawable> {
+            override fun onLoadFailed(e: GlideException?, model: Any?, target: Target<Drawable>, first: Boolean) = false
+
+            override fun onResourceReady(drawable: Drawable, model: Any, target: Target<Drawable>, source: DataSource, first: Boolean): Boolean {
+                // The page may have moved on to another file, or be trying this one again.
+                if (downloadItem !== item || binding.root.visibility != View.VISIBLE) return false
+                picture.visibility = View.VISIBLE
+                binding.videoErrorMessage.setText(if (gone) R.string.gallery_gone_thumbnail else R.string.gallery_failed_thumbnail)
+                binding.videoRetryButton.visibility = View.VISIBLE
+                moveError(binding, Gravity.BOTTOM)
+                return false
+            }
+        }).into(picture)
+    }
+
+    private fun moveError(binding: ViewGalleryVideoErrorBinding, to: Int) {
+        binding.root.layoutParams = (binding.root.layoutParams as LayoutParams).also { it.gravity = to }
     }
 
     private fun clearError() {
+        thumbnailView?.let {
+            Glide.with(MimiApplication.instance).clear(it)
+            it.visibility = View.GONE
+        }
         downloadError = null
         cannotShow = false
         errorBinding?.root?.visibility = View.GONE
@@ -183,12 +237,7 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         child.layoutParams = params
 
         if (closeGalleryOnClick) {
-            child.setOnClickListener {
-                if (context is Activity && MimiPrefs.closeGalleryOnClick(context)) {
-                    val activity: Activity = context as Activity
-                    activity.finish()
-                }
-            }
+            child.setOnClickListener { closeGallery() }
         }
 
         addView(child)
@@ -196,12 +245,21 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         childView = child
     }
 
+    private fun closeGallery() {
+        val activity = context as? Activity ?: return
+        if (MimiPrefs.closeGalleryOnClick(activity)) activity.finish()
+    }
+
+    /** The user wants to try again. Called before the download starts. */
+    protected open fun onRetry() {}
+
     protected fun retryDownload(byUser: Boolean = false): Boolean {
         if (byUser) {
             retryCount = 0
         }
         if (retryCount < MAX_RETRIES) {
             retryCount++
+            viewModel.failures.remove(downloadItem.id)
             clearError()
             downloadComplete = false
             loaded = false
@@ -225,6 +283,7 @@ abstract class GalleryPage(context: Context, private val viewModel: GalleryViewM
         }
 
         if (downloadItem.file.exists()) {
+            viewModel.failures.remove(downloadItem.id)
             clearError()
         } else if (downloadError == null) {
             Log.w("GalleryPage", "onComplete called, but file does not exist: ${downloadItem.file.absolutePath}")

@@ -37,6 +37,8 @@ import com.emogoth.android.phone.mimi.util.IOUtils;
 import com.emogoth.android.phone.mimi.util.NetworkError;
 import com.emogoth.android.phone.mimi.util.MimiPrefs;
 import com.emogoth.android.phone.mimi.util.MediaContract;
+import com.emogoth.android.phone.mimi.util.MediaPageException;
+import com.emogoth.android.phone.mimi.util.ThumbnailInstead;
 import com.emogoth.android.phone.mimi.util.NotificationUtils;
 import com.emogoth.android.phone.mimi.viewmodel.ChanDataSource;
 import com.emogoth.android.phone.mimi.viewmodel.GalleryDataSource;
@@ -106,6 +108,9 @@ public final class BatchDownloadWorker extends Worker {
     private final Set<Call> activeCalls = Collections.newSetFromMap(new ConcurrentHashMap<>());
     // Fraction (0..1) of each file currently downloading, keyed by its filename.
     private final Map<String, Double> inFlightProgress = new ConcurrentHashMap<>();
+    // By the file they stand in for.
+    private final Map<File, File> thumbnails = new ConcurrentHashMap<>();
+    private int savedThumbnails = 0;
     private final AtomicInteger finishedFiles = new AtomicInteger();
     private int lastProgress = -1;
 
@@ -300,6 +305,9 @@ public final class BatchDownloadWorker extends Worker {
                 if (downloadResult == DownloadResult.SUCCESS && localFile != null) {
                     downloadResult = saveToFolderWithRetry(downloadPath, children, localFile,
                             filenames.get(i), expectedLength(board, selectedPosts.get(i)));
+                } else if (downloadResult == DownloadResult.GONE) {
+                    downloadResult = saveThumbnail(downloadPath, children, localFile,
+                            filenames.get(i), selectedPosts.get(i));
                 }
 
                 if (downloadResult == DownloadResult.SUCCESS) {
@@ -328,7 +336,8 @@ public final class BatchDownloadWorker extends Worker {
                     final String url = Sites.of(board).mediaUrl(board, post);
                     final long expectedLength = expectedLength(board, post);
                     endPass.submit(() -> new EndPassResult(index, localFile,
-                            downloadToFile(url, localFile, expectedLength, totalFiles)));
+                            orThumbnail(downloadToFile(url, localFile, expectedLength, totalFiles),
+                                    board, post, url, localFile)));
                 }
                 for (int n = 0; n < deferred.size() && !isStopped(); n++) {
                     DownloadResult result = DownloadResult.SKIP;
@@ -341,6 +350,9 @@ public final class BatchDownloadWorker extends Worker {
                             result = saveToFolderWithRetry(downloadPath, children, localFile,
                                     filenames.get(endPassResult.index),
                                     expectedLength(board, selectedPosts.get(endPassResult.index)));
+                        } else if (result == DownloadResult.GONE) {
+                            result = saveThumbnail(downloadPath, children, localFile,
+                                    filenames.get(endPassResult.index), selectedPosts.get(endPassResult.index));
                         }
                     } catch (ExecutionException error) {
                         Log.e(LOG_TAG, "Unexpected error in batch end pass", error.getCause());
@@ -441,7 +453,8 @@ public final class BatchDownloadWorker extends Worker {
         final File localFile = batchFile(batchCacheDir, post, index);
         final String url = Sites.of(board).mediaUrl(board, post);
         downloads.add(executor.submit(
-                () -> downloadWithQuickRetry(url, localFile, expectedLength, totalFiles)));
+                () -> orThumbnail(downloadWithQuickRetry(url, localFile, expectedLength, totalFiles),
+                        board, post, url, localFile)));
         localFiles.add(localFile);
     }
 
@@ -527,6 +540,8 @@ public final class BatchDownloadWorker extends Worker {
             return;
         }
         inFlightProgress.remove(localFile.getName());
+        final File thumbnail = thumbnails.remove(localFile);
+        if (thumbnail != null) thumbnail.delete();
         if (batchCacheDir.equals(localFile.getParentFile())) {
             localFile.delete();
         }
@@ -555,6 +570,33 @@ public final class BatchDownloadWorker extends Worker {
         }
         final DownloadResult retry = downloadToFile(url, localFile, expectedLength, totalFiles);
         return retry == DownloadResult.RETRY_NOW ? DownloadResult.DEFER : retry;
+    }
+
+    /** For a file the site has lost, gets the thumbnail ready. Runs on the download threads. */
+    private DownloadResult orThumbnail(DownloadResult result, String board, ChanPost post, String url, File localFile) {
+        if (result != DownloadResult.GONE) return result;
+        final String thumbnailUrl = Sites.of(board).thumbnailUrl(board, post);
+        final File thumbnail = isStopped() || !ThumbnailInstead.isUseful(thumbnailUrl, url) ? null
+                : ThumbnailInstead.fetch(getApplicationContext(), thumbnailUrl, localFile.getParentFile(), localFile.getName());
+        if (thumbnail == null) return DownloadResult.SKIP;
+        thumbnails.put(localFile, thumbnail);
+        return DownloadResult.GONE;
+    }
+
+    private DownloadResult saveThumbnail(DocumentFile directory, Map<String, Uri> children, File localFile,
+                                         String filename, ChanPost post) {
+        final File thumbnail = thumbnails.get(localFile);
+        String name = ThumbnailInstead.nameFor(filename, thumbnail);
+        final Uri existingUri = children.get(name);
+        final DocumentFile existing = existingUri == null
+                ? null : DocumentFile.fromSingleUri(getApplicationContext(), existingUri);
+        if (existing != null && existing.length() != thumbnail.length()) {
+            // Another file's thumbnail, which has to stay.
+            name = ThumbnailInstead.nameFor(post.getTim() + "-" + filename, thumbnail);
+        }
+        final DownloadResult result = saveToFolderWithRetry(directory, children, thumbnail, name, thumbnail.length());
+        if (result == DownloadResult.SUCCESS) savedThumbnails++;
+        return result;
     }
 
     /** Writes into the folder, trying once more if the first write fails, then gives up. */
@@ -602,9 +644,17 @@ public final class BatchDownloadWorker extends Worker {
                 call.cancel();
             }
             try (Response response = call.execute()) {
+                final MediaPageException page = MediaPageException.of(response, url);
+                if (page != null) {
+                    Log.w(LOG_TAG, "Not the file itself: " + url);
+                    return page.getGone() ? DownloadResult.GONE : DownloadResult.SKIP;
+                }
+                if (response.code() == 404 || response.code() == 410) {
+                    return DownloadResult.GONE;
+                }
                 if (!response.isSuccessful()) {
-                    // Busy or timed-out server: try again at the end. Anything else (404, 410,
-                    // 403...) will not fix itself, so skip it for good.
+                    // Busy or timed-out server: try again at the end. Anything else (403...) will
+                    // not fix itself, so skip it for good.
                     return isRetryableHttpStatus(response.code())
                             ? DownloadResult.DEFER
                             : DownloadResult.SKIP;
@@ -803,7 +853,10 @@ public final class BatchDownloadWorker extends Worker {
 
     /** Success if everything saved, the plain error if nothing did, otherwise how many failed. */
     private void showCompletionNotification(int completed, int failed) {
-        if (failed == 0) {
+        if (failed == 0 && savedThumbnails > 0) {
+            showCompletionNotification(true, getApplicationContext().getResources()
+                    .getQuantityString(R.plurals.batch_download_thumbnails, savedThumbnails, savedThumbnails));
+        } else if (failed == 0) {
             showCompletionNotification(true);
         } else if (completed == 0) {
             showCompletionNotification(false);
@@ -954,7 +1007,9 @@ public final class BatchDownloadWorker extends Worker {
         RETRY_NOW,
         /** Temporary server error: try again in the end pass. */
         DEFER,
-        /** Won't succeed (404, 410, 403, write failure...): give up on this file. */
+        /** The site has lost it. Its thumbnail is saved instead, when there is one. */
+        GONE,
+        /** Won't succeed (403, write failure...): give up on this file. */
         SKIP
     }
 

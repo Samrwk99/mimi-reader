@@ -26,7 +26,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
-import androidx.core.os.bundleOf
 import androidx.fragment.app.DialogFragment
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.site.engine.Captcha
@@ -179,15 +178,17 @@ class SiteCaptchaDialog : DialogFragment() {
     private fun answer(values: List<String>) {
         if (sent || !isAdded || parentFragmentManager.isStateSaved) return
         sent = true
-        parentFragmentManager.setFragmentResult(RESULT, bundleOf(
-                RESULT_ID to requireArguments().getString(ID), RESULT_VALUES to ArrayList(values)))
+        parentFragmentManager.setFragmentResult(RESULT, Bundle().apply {
+            putString(RESULT_ID, requireArguments().getString(ID))
+            putStringArrayList(RESULT_VALUES, ArrayList(values))
+        })
         dismiss()
     }
 
     private fun askAgain() {
         if (sent || !isAdded || parentFragmentManager.isStateSaved) return
         sent = true
-        parentFragmentManager.setFragmentResult(RESULT, bundleOf(RESULT_AGAIN to true))
+        parentFragmentManager.setFragmentResult(RESULT, Bundle().apply { putBoolean(RESULT_AGAIN, true) })
     }
 
     override fun onDestroyView() {
@@ -268,13 +269,31 @@ class SiteCaptchaDialog : DialogFragment() {
         /** Null for the kinds that have no dialog. [note] says why it is asked again. */
         @JvmStatic
         fun create(captcha: Captcha, note: String?): SiteCaptchaDialog? {
-            val arguments = when (captcha) {
-                is Captcha.Text -> bundleOf(KIND to KIND_TEXT, ID to captcha.id, IMAGE to captcha.image,
-                        QUESTION to captcha.question, EXPIRES to captcha.expiresAt)
-                is Captcha.Grid -> bundleOf(KIND to KIND_GRID, ID to captcha.id, IMAGE to captcha.image,
-                        QUESTION to captcha.question, SIZE to captcha.size, EXPIRES to captcha.expiresAt)
-                is Captcha.Widget -> bundleOf(KIND to KIND_WIDGET, ID to captcha.provider.name, PROVIDER to captcha.provider.name,
-                        SITE_KEY to captcha.siteKey, PAGE to captcha.pageUrl, EXPIRES to Long.MAX_VALUE)
+            val arguments = Bundle()
+            when (captcha) {
+                is Captcha.Text -> arguments.apply {
+                    putString(KIND, KIND_TEXT)
+                    putString(ID, captcha.id)
+                    putByteArray(IMAGE, captcha.image)
+                    putString(QUESTION, captcha.question)
+                    putLong(EXPIRES, captcha.expiresAt)
+                }
+                is Captcha.Grid -> arguments.apply {
+                    putString(KIND, KIND_GRID)
+                    putString(ID, captcha.id)
+                    putByteArray(IMAGE, captcha.image)
+                    putString(QUESTION, captcha.question)
+                    putInt(SIZE, captcha.size)
+                    putLong(EXPIRES, captcha.expiresAt)
+                }
+                is Captcha.Widget -> arguments.apply {
+                    putString(KIND, KIND_WIDGET)
+                    putString(ID, captcha.provider.name)
+                    putString(PROVIDER, captcha.provider.name)
+                    putString(SITE_KEY, captcha.siteKey)
+                    putString(PAGE, captcha.pageUrl)
+                    putLong(EXPIRES, Long.MAX_VALUE)
+                }
                 is Captcha.Page, Captcha.None -> return null
             }
             return SiteCaptchaDialog().also { it.arguments = arguments.apply { putString(NOTE, note) } }

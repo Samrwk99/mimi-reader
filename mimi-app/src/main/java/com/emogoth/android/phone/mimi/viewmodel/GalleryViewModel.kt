@@ -29,6 +29,7 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
 
         fun get(context: FragmentActivity, imageBaseUrl: String, audioLock: Boolean): GalleryViewModel {
             val factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     return GalleryViewModel(imageBaseUrl, audioLock) as T
                 }
@@ -73,6 +74,9 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
     var saveLocation: String = ""
 
     var selectedItemIds: LongArray = LongArray(0)
+    /** Files that couldn't be loaded, and whether the site has lost them. Only used on the main thread. */
+    val failures = HashMap<Long, Boolean>()
+
     private var id: String = ""
     private val galleryItems = ArrayList<GalleryItem>()
 
@@ -140,6 +144,10 @@ class GalleryViewModel(private val imageBaseUrl: String = "empty", audioEnabledB
 
     private fun cacheFile(item: GalleryItem) =
             File(baseFilePath, MediaContract.cacheName(item.boardName, item.downloadUrl, item.remoteFileName))
+
+    /** The thumbnail as a file that can be saved, or null when it is gone too. Blocks. */
+    fun thumbnailFile(item: GalleryItem): File? = ThumbnailInstead.fetch(MimiApplication.instance, item.thumbnailUrl,
+            baseFilePath, cacheFile(item).name + "_thumbnail")
 
     fun addDownloadListener(id: Long, listener: DownloadListener): DownloadItem {
         return downloadManager?.addListener(id, listener) ?: DownloadItem.empty()

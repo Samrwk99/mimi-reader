@@ -193,7 +193,7 @@ class PostCheck(private val load: (PostAttempt) -> List<ChanPost> = ::loadPosts,
 
         /** Null when it is another post, and otherwise whether it is surely this one. */
         private fun compare(attempt: PostAttempt, text: String, letters: Int, post: ChanPost): Boolean? {
-            val theirs = plain(Jsoup.parse(post.com?.toString().orEmpty()).text())
+            val theirs = plain(Jsoup.parse(post.com.orEmpty()).text())
             val file = attempt.files.maxOfOrNull { sent -> SiteFiles.split(post).maxOfOrNull { likeness(sent, it) } ?: 0 } ?: 0
             // Someone else's reply without the picture isn't this one, whatever it says.
             val sameKind = attempt.files.isEmpty() == post.ext.isNullOrEmpty()

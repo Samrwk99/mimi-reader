@@ -222,6 +222,12 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
             return CHECK_SIGNS.any { it in text }
         }
 
+        private val NOT_FOUND = Regex("\\b404\\b|not found|(?:doesn.t|does not) exist|no longer (?:available|exists)", RegexOption.IGNORE_CASE)
+
+        /** Whether a page that came instead of a file means that the file is gone, and isn't a check to pass first. */
+        internal fun saysNotFound(url: HttpUrl, page: String): Boolean =
+                !looksLikeCheck(200, page) && (url.encodedPath == "/" || isOrdinary(page) || NOT_FOUND.containsMatchIn(page))
+
         internal fun parseOrNull(body: String): JsonElement? {
             val start = body.trimStart().firstOrNull()
             if (start != '{' && start != '[') return null

@@ -230,7 +230,7 @@ object BoardTableConnection {
 
             Single.just(orderedList)
         }?.flatMap {
-            val updated = (db?.update(it) ?: 0) > 0
+            val updated = db.update(it) > 0
             Single.just(updated)
         } ?: Single.just(false)
     }

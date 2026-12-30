@@ -5,6 +5,8 @@ import com.mimireader.chanlib.models.*
 import io.reactivex.Single
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.adapter.rxjava2.RxJava2CallAdapterFactory
@@ -32,27 +34,23 @@ abstract class ChanConnector {
             var rb: RequestBody?
             try {
                 if (entry.value is String) {
-                    rb = RequestBody.create("text/plain".toMediaType(), entry.value as String)
+                    rb = (entry.value as String).toRequestBody("text/plain".toMediaType())
                 } else if (entry.value is Int) {
-                    rb = RequestBody.create("text/plain".toMediaType(), entry.value.toString())
+                    rb = entry.value.toString().toRequestBody("text/plain".toMediaType())
                 } else if (entry.value is Long) {
-                    rb = RequestBody.create("text/plain".toMediaType(), entry.value.toString())
+                    rb = entry.value.toString().toRequestBody("text/plain".toMediaType())
                 } else if (entry.value is File) {
-                    if (entry.value != null) {
-                        val f = entry.value as File?
-                        if (f?.exists() == true) {
-                            var extension: String? = null
-                            val i = f.absolutePath.lastIndexOf('.')
-                            if (i > 0) {
-                                extension = f.absolutePath.substring(i + 1)
-                            }
-                            if (extension != null) {
-                                val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-                                rb = RequestBody.create("application/octet-stream".toMediaType(), f)
-                                key = entry.key + "\"; filename=\"" + f.name
-                            } else {
-                                rb = null
-                            }
+                    val f = entry.value as File?
+                    if (f?.exists() == true) {
+                        var extension: String? = null
+                        val i = f.absolutePath.lastIndexOf('.')
+                        if (i > 0) {
+                            extension = f.absolutePath.substring(i + 1)
+                        }
+                        if (extension != null) {
+                            val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                            rb = f.asRequestBody("application/octet-stream".toMediaType())
+                            key = entry.key + "\"; filename=\"" + f.name
                         } else {
                             rb = null
                         }
@@ -119,8 +117,8 @@ abstract class ChanConnector {
                 client = builder.build()
             }
             return Retrofit.Builder()
-                    .baseUrl(if (isPost) postEndpoint else endpoint)
-                    .client(client)
+                    .baseUrl((if (isPost) postEndpoint else endpoint)!!)
+                    .client(client!!)
                     .addConverterFactory(GsonConverterFactory.create())
                     .addCallAdapterFactory(RxJava2CallAdapterFactory.create())
                     .build()

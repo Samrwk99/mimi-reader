@@ -4,7 +4,6 @@ import android.app.Dialog
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
-import androidx.core.os.bundleOf
 import androidx.fragment.app.DialogFragment
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.app.MimiApplication
@@ -28,7 +27,7 @@ class SiteListDialog : DialogFragment() {
                 .setNegativeButton(R.string.cancel, null)
         if (current.id != Sites.FOURCHAN_ID) {
             builder.setNeutralButton(R.string.remove) { _, _ ->
-                RemoveSiteDialog().also { it.arguments = bundleOf(RemoveSiteDialog.SITE to current.id) }
+                RemoveSiteDialog().also { it.arguments = Bundle().apply { putString(RemoveSiteDialog.SITE, current.id) } }
                         .show(parentFragmentManager, RemoveSiteDialog.TAG)
             }
         }

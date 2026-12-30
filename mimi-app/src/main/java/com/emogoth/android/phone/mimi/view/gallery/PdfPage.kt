@@ -89,6 +89,14 @@ open class PdfPage(context: Context, private val model: GalleryViewModel) : Gall
     override fun onError(t: Throwable) {
         super.onError(t)
         showError(t)
+        if (hasThumbnail) {
+            errorView.visibility = View.GONE
+            showLoadError()
+        }
+    }
+
+    override fun onRetry() {
+        failed = false
     }
 
     override fun onPageSelectedChange(selected: Boolean) {

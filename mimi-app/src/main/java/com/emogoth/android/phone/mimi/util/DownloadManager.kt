@@ -3,12 +3,14 @@ package com.emogoth.android.phone.mimi.util
 import android.content.Context
 import android.util.Log
 import com.emogoth.android.phone.mimi.BuildConfig
+import com.emogoth.android.phone.mimi.site.engine.SiteHttp
 import io.reactivex.BackpressureStrategy
 import io.reactivex.Flowable
 import io.reactivex.FlowableSubscriber
 import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.schedulers.Schedulers
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.buffer
 import okio.sink
 import org.reactivestreams.Subscription
@@ -464,7 +466,7 @@ fun downloadToFile(
                 (expectedSize <= 0L || file.length() == expectedSize)
         if (existingFileIsComplete) {
             // Keeps recently viewed files at the front when the gallery cache is trimmed.
-            file?.setLastModified(System.currentTimeMillis())
+            file.setLastModified(System.currentTimeMillis())
             emitter.onComplete()
             return@create
         }
@@ -489,6 +491,7 @@ fun downloadToFile(
                 var failure: Exception? = null
                 try {
                     response.use {
+                        MediaPageException.of(response, url)?.let { throw it }
                         if (!response.isSuccessful) {
                             throw MediaDownloadHttpException(response.code, url)
                         }
@@ -579,18 +582,51 @@ private const val STALE_PARTIAL_MILLIS = 60 * 60 * 1000L
 class MediaDownloadHttpException(val statusCode: Int, url: String) :
         IOException("HTTP $statusCode while downloading $url")
 
+/** The site sent something else where the file should be. [gone] when that means it has lost the file. */
+class MediaPageException(val gone: Boolean, url: String) : IOException("Not the file itself: $url") {
+    companion object {
+        private const val PEEK = 256L * 1024
+        private val PAGES = listOf("text/html", "application/xhtml+xml", "application/json")
+        private val NOT_FOUND_PICTURE = Regex("404|not-?_?found|missing|deleted|removed", RegexOption.IGNORE_CASE)
+        private val STORE_LACKS_IT = Regex("<Code>(?:NoSuchKey|AccessDenied)</Code>")
+
+        /**
+         * Null when [response] can be the file at [asked]. Instead of saying 404, some sites send visitors to
+         * their front page, show a page or a picture that says so, or keep files in a store that
+         * calls everything it doesn't have forbidden.
+         */
+        @JvmStatic
+        fun of(response: Response, asked: String): MediaPageException? {
+            val shown = response.request.url
+            val name = asked.toHttpUrl().pathSegments.last()
+            val type = response.header("Content-Type").orEmpty().trim().lowercase()
+            if (response.code == 403) {
+                val lost = "xml" in type && STORE_LACKS_IT.containsMatchIn(response.peekBody(PEEK).string())
+                return if (lost) MediaPageException(true, asked) else null
+            }
+            if (!response.isSuccessful) return null
+            if (shown.pathSegments.last() != name && NOT_FOUND_PICTURE.containsMatchIn(shown.pathSegments.last())) {
+                return MediaPageException(true, asked)
+            }
+            if (PAGES.none(type::startsWith) || name.substringAfterLast('.').lowercase() in setOf("html", "htm", "json")) return null
+            return MediaPageException(SiteHttp.saysNotFound(shown, response.peekBody(PEEK).string()), asked)
+        }
+    }
+}
+
 /** The whole file arrived but isn't the one the thread describes, so fetching it again won't help. */
 class MediaSizeException(message: String) : IOException(message)
 
 /** True for dropped connections and server hiccups, which are worth another try. */
 internal fun Throwable.mayPass(): Boolean = when (this) {
     is MediaDownloadHttpException -> statusCode == 408 || statusCode >= 500
-    is MediaSizeException -> false
+    is MediaSizeException, is MediaPageException -> false
     else -> this is IOException
 }
 
 /** True when the file was deleted from the server, so trying again won't help. */
-fun Throwable.isFileGone(): Boolean = this is MediaDownloadHttpException && (statusCode == 404 || statusCode == 410)
+fun Throwable.isFileGone(): Boolean = this is MediaDownloadHttpException && (statusCode == 404 || statusCode == 410) ||
+        this is MediaPageException && gone
 
 data class DownloadItem(
     val id: Long,

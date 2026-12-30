@@ -50,10 +50,10 @@ class ThreadInfo : Parcelable {
         refreshTimestamp = timestamp
     }
 
-    override fun equals(o: Any?): Boolean {
-        if (this === o) return true
-        if (o == null || (this as Any).javaClass != o.javaClass) return false
-        val that = o as ThreadInfo
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other == null || (this as Any).javaClass != other.javaClass) return false
+        val that = other as ThreadInfo
         if (threadId == 0L) return false
         if (boardName != that.boardName) return false
         return if (threadId != that.threadId) false else true

@@ -158,7 +158,19 @@ class VideoPage(context: Context, private val viewModel: GalleryViewModel, priva
         }
     }
 
+    override fun onRetry() {
+        forceReloadOnNextPlayback = true
+    }
+
     private fun showDownloadError() {
+        if (hasThumbnail) {
+            videoView.keepScreenOn = false
+            videoView.visibility = View.INVISIBLE
+            preview.visibility = View.INVISIBLE
+            hidePlaybackError()
+            showLoadError()
+            return
+        }
         val gone = downloadError?.isFileGone() == true
         showPlaybackError(if (gone) R.string.gallery_file_gone else R.string.video_download_error,
                 canOpenExternally = false, requiresDownload = true, canRetry = !gone)

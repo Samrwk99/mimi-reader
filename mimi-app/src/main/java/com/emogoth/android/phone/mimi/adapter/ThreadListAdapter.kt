@@ -654,7 +654,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
     }
 
     val filterCount: Int
-        get() = foundPosts?.size ?: 0
+        get() = foundPosts.size
 
     override fun getFilter(): Filter {
         if (postFilter == null) {
@@ -709,7 +709,7 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             Log.d(LOG_TAG, "Publishing results took " + delta + "ms")
             notifyDataSetChanged()
             if (filterUpdateCallback != null) {
-                filterUpdateCallback?.onFilterUpdated(constraint.toString(), foundPosts?.size ?: 0)
+                filterUpdateCallback?.onFilterUpdated(constraint.toString(), foundPosts.size)
             }
         }
 
@@ -746,10 +746,10 @@ class ThreadListAdapter(thread: ChanThread, fragmentManager: FragmentManager) : 
             }
         }
 
-        override fun equals(o: Any?): Boolean {
-            if (this === o) return true
-            if (o == null || javaClass != o.javaClass) return false
-            val result = o as TextSearchResult
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other == null || javaClass != other.javaClass) return false
+            val result = other as TextSearchResult
             return postId == result.postId
         }
 

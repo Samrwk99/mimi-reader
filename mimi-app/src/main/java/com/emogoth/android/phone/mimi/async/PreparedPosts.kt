@@ -35,5 +35,5 @@ class PreparedPosts {
     }
 
     private fun sourceOf(post: ChanPost): List<Any?> =
-            listOf(post.com?.toString(), post.sub?.toString(), post.name?.toString(), post.capcode, post.resto)
+            listOf(post.com, post.sub, post.name, post.capcode, post.resto)
 }

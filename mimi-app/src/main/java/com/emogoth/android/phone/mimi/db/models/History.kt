@@ -43,7 +43,7 @@ class History(
         @ColumnInfo(name = POST_TIM)
         var tim: String = "",
 
-        @NonNull
+        @param:NonNull
         @ColumnInfo(name = POST_TEXT)
         var text: String = "",
 

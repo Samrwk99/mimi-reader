@@ -654,6 +654,17 @@
     <string name="gallery_preload_enabled">Enabled</string>
     <string name="gallery_preload_disabled">Disabled</string>
     <string name="gallery_file_gone">This file is no longer available.</string>
+    <string name="gallery_gone_thumbnail">The full file is gone from the site. This is its thumbnail.</string>
+    <string name="gallery_failed_thumbnail">Couldn\'t load the full file. This is its thumbnail.</string>
+    <string name="save_thumbnail_title">Save the thumbnail?</string>
+    <string name="save_thumbnail_gone">The full file is gone from the site. You can save its thumbnail instead, which is smaller.</string>
+    <string name="save_thumbnail_failed">The full file couldn\'t be loaded. You can save its thumbnail instead, which is smaller, or tap Retry on the picture first.</string>
+    <string name="save_thumbnail">Save thumbnail</string>
+    <string name="save_thumbnail_missing">The thumbnail is gone too.</string>
+    <plurals name="batch_download_thumbnails">
+        <item quantity="one">Download complete. %d file is gone from the site, so its thumbnail was saved.</item>
+        <item quantity="other">Download complete. %d files are gone from the site, so their thumbnails were saved.</item>
+    </plurals>
     <string name="gallery_file_not_loaded">Couldn\'t load this file.</string>
     <string name="could_not_load_flash">Could not load Flash content</string>
     <string name="flash_file_unavailable">This Flash file is no longer available on the server (404).</string>

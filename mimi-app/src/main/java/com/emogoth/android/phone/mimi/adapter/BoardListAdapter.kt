@@ -183,7 +183,7 @@ class BoardListAdapter(context: Context, boards: MutableList<ChanBoard>) : Recyc
             } else {
                 holder.root.setOnLongClickListener(View.OnLongClickListener { v: View? ->
                     if (!editMode) {
-                        itemLongClickListener?.onItemLongClick(null, holder.root, holder.adapterPosition, 0)
+                        itemLongClickListener?.onItemLongClick(null, holder.root, holder.bindingAdapterPosition, 0)
                     }
                     true
                 })

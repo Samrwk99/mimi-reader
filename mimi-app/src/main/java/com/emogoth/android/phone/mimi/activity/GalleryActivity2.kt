@@ -27,6 +27,8 @@ import com.emogoth.android.phone.mimi.viewmodel.GalleryItem
 import com.emogoth.android.phone.mimi.viewmodel.GalleryViewModel
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import io.reactivex.Maybe
 import io.reactivex.SingleObserver
 import io.reactivex.android.schedulers.AndroidSchedulers
 import io.reactivex.disposables.Disposable
@@ -82,6 +84,7 @@ class GalleryActivity2 : AppCompatActivity() {
 
     private var threadDisposable: Disposable? = null
     private var newItemsDisposable: Disposable? = null
+    private var thumbnailDisposable: Disposable? = null
     private var menu: Menu? = null
     private var actionMode: ActionMode? = null
 
@@ -515,10 +518,35 @@ class GalleryActivity2 : AppCompatActivity() {
                 }
                 val savePath = galleryPager?.getLocalPathForPosition(absolutePos)
                 if (savePath != null) {
-                    IOUtils.safeSaveFile(this, dir, savePath, saveFilename, true)
+                    saveItem(dir, item, savePath, saveFilename)
                 }
             }
         }
+    }
+
+    /** Saves the file, or offers its thumbnail when the file itself couldn't be loaded. */
+    private fun saveItem(dir: DocumentFile, item: GalleryItem, file: File, name: String) {
+        val gone = viewModel.failures[item.id]
+        if (file.exists() || gone == null || !ThumbnailInstead.isUseful(item.thumbnailUrl, item.downloadUrl)) {
+            IOUtils.safeSaveFile(this, dir, file, name, true)
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.save_thumbnail_title)
+                .setMessage(if (gone) R.string.save_thumbnail_gone else R.string.save_thumbnail_failed)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.save_thumbnail) { _, _ -> saveThumbnail(dir, item, name) }
+                .show()
+    }
+
+    private fun saveThumbnail(dir: DocumentFile, item: GalleryItem, name: String) {
+        thumbnailDisposable?.dispose()
+        thumbnailDisposable = Maybe.fromCallable<File> { viewModel.thumbnailFile(item) }
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe({ IOUtils.safeSaveFile(this, dir, it, ThumbnailInstead.nameFor(name, it), true) },
+                        { Log.e(LOG_TAG, "Error saving a thumbnail", it) },
+                        { Toast.makeText(this, R.string.save_thumbnail_missing, Toast.LENGTH_LONG).show() })
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -564,7 +592,7 @@ class GalleryActivity2 : AppCompatActivity() {
                                         if (pos >= 0) {
                                             val useOriginalFilename = MimiPrefs.userOriginalFilename(this@GalleryActivity2)
                                             val saveFilename = if (useOriginalFilename) items[pos].originalFileName else items[pos].remoteFileName
-                                            IOUtils.safeSaveFile(this@GalleryActivity2, documentFile, File(viewModel.saveLocation), saveFilename, true)
+                                            saveItem(documentFile, items[pos], File(viewModel.saveLocation), saveFilename)
                                         }
                                     }
 
@@ -674,6 +702,7 @@ class GalleryActivity2 : AppCompatActivity() {
         super.onDestroy()
         threadDisposable?.dispose()
         newItemsDisposable?.dispose()
+        thumbnailDisposable?.dispose()
         galleryPager?.release()
     }
 

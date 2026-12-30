@@ -185,10 +185,10 @@ open class ChanPost : Parcelable {
         repliesFrom.add(post)
     }
 
-    override fun equals(o: Any?): Boolean {
-        if (this === o) return true
-        if (o == null || javaClass != o.javaClass) return false
-        val chanPost = o as ChanPost
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other == null || javaClass != other.javaClass) return false
+        val chanPost = other as ChanPost
         if (no != chanPost.no) {
             if (LOG_DEBUG) {
                 Log.d("ChanPost", "chanPost.no is different: old=" + no + ", new=" + chanPost.no)

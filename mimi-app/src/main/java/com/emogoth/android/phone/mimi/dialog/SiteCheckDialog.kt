@@ -2,7 +2,6 @@ package com.emogoth.android.phone.mimi.dialog
 
 import android.app.Dialog
 import android.os.Bundle
-import androidx.core.os.bundleOf
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import com.emogoth.android.phone.mimi.R
@@ -91,7 +90,10 @@ class SiteCheckPrompt(private val screen: Fragment, private val boardName: () ->
         asked = true
         // Next to each other, a board and a thread can both find out. One question is enough.
         if (manager.findFragmentByTag(SiteCheckDialog.TAG) != null) return
-        SiteCheckDialog().also { it.arguments = bundleOf(SiteCheckDialog.SITE to site, SiteCheckDialog.PAGE to page) }
+        SiteCheckDialog().also { it.arguments = Bundle().apply {
+            putString(SiteCheckDialog.SITE, site)
+            putString(SiteCheckDialog.PAGE, page)
+        } }
                 .showNow(manager, SiteCheckDialog.TAG)
     }
 }

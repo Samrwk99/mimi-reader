@@ -22,7 +22,6 @@ import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.os.bundleOf
 import androidx.fragment.app.DialogFragment
 import com.emogoth.android.phone.mimi.R
 import com.emogoth.android.phone.mimi.site.SiteChecks
@@ -84,7 +83,7 @@ class SitePostDialog : DialogFragment() {
                 .setNegativeButton(android.R.string.cancel) { dialog, _ -> dialog.cancel() }
                 .setNeutralButton(R.string.site_panel_full_page) { dialog, _ ->
                     // Once something was sent, that comes first.
-                    if (tried) dialog.cancel() else answer(bundleOf(RESULT_FULL_PAGE to true))
+                    if (tried) dialog.cancel() else answer(Bundle().apply { putBoolean(RESULT_FULL_PAGE, true) })
                 }
                 .create().apply { setCanceledOnTouchOutside(false) }
     }
@@ -145,7 +144,10 @@ class SitePostDialog : DialogFragment() {
         state.posted?.let {
             CookieManager.getInstance().flush()
             SiteChecks.passed(siteId)
-            answer(bundleOf(RESULT_THREAD to it.thread, RESULT_POST to it.post))
+            answer(Bundle().apply {
+                putLong(RESULT_THREAD, it.thread)
+                putLong(RESULT_POST, it.post)
+            })
             return
         }
         val text = when {
@@ -169,7 +171,7 @@ class SitePostDialog : DialogFragment() {
 
     override fun onCancel(dialog: DialogInterface) {
         super.onCancel(dialog)
-        answer(bundleOf(RESULT_TRIED to tried))
+        answer(Bundle().apply { putBoolean(RESULT_TRIED, tried) })
     }
 
     override fun onStart() {
@@ -222,7 +224,11 @@ class SitePostDialog : DialogFragment() {
 
         @JvmStatic
         fun create(siteId: String, page: String, draft: Draft): SitePostDialog = SitePostDialog().apply {
-            arguments = bundleOf(SITE to siteId, PAGE to page, FORM to SiteForm.toBundle(draft))
+            arguments = Bundle().apply {
+                putString(SITE, siteId)
+                putString(PAGE, page)
+                putBundle(FORM, SiteForm.toBundle(draft))
+            }
         }
     }
 }
