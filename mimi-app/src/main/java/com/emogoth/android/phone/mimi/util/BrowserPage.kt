@@ -10,7 +10,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.emogoth.android.phone.mimi.app.MimiApplication
+import com.emogoth.android.phone.mimi.site.engine.SiteHttp
 import com.emogoth.android.phone.mimi.view.MimiWebView
+import com.google.gson.JsonParser
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -71,8 +73,9 @@ class HiddenPage private constructor(private val origin: String) : BrowserPage {
             override fun onPageFinished(view: WebView, url: String?) {
                 // Finishing also gets reported for a page that was already given up on.
                 if (url == null || url in givenUp || url.startsWith("about:")) return
-                view.evaluateJavascript("location.origin + (window._cf_chl_opt ? ' check' : '')") {
-                    if (it == "\"$origin\"") decide(State.READY) else tryNext()
+                view.evaluateJavascript(WHERE) {
+                    val (at, page) = whereAndWhat(it)
+                    if (at == origin && !SiteHttp.looksLikeCheck(200, page)) decide(State.READY) else tryNext()
                 }
             }
 
@@ -133,6 +136,17 @@ class HiddenPage private constructor(private val origin: String) : BrowserPage {
         private const val LOAD_SECONDS = 25L
         private const val SCRIPT_SECONDS = 15L
         private val TURNED_AWAY = listOf(403, 429, 503)
+
+        // Many checks look like any other page to the browser, so the page itself has to tell.
+        private const val WHERE = "[location.origin + (window._cf_chl_opt ? ' check' : ''), " +
+                "/html/.test(document.contentType) ? document.documentElement.outerHTML.slice(0, 65536) : '']"
+
+        private fun whereAndWhat(answer: String?): Pair<String, String> = try {
+            val parts = JsonParser.parseString(answer.orEmpty()).asJsonArray
+            parts[0].asString to parts[1].asString
+        } catch (e: RuntimeException) {
+            "" to ""
+        }
 
         fun isCheck(headers: Map<String, String>?): Boolean =
                 headers?.any { it.key.equals("cf-mitigated", true) && it.value.equals("challenge", true) } == true

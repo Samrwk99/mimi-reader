@@ -3,6 +3,7 @@ package com.emogoth.android.phone.mimi.util
 import com.emogoth.android.phone.mimi.app.MimiApplication
 import com.emogoth.android.phone.mimi.site.SiteChecks
 import com.emogoth.android.phone.mimi.site.Sites
+import com.emogoth.android.phone.mimi.site.engine.SiteHttp
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -32,8 +33,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Cloudflare remembers which browser passed its check, and on some sites turns the app's own
- * connections away even after the user has passed it. Those sites are read and posted to through
+ * Cloudflare and others remember which browser passed their check, and on some sites turn the app's
+ * own connections away even after the user has passed it. Those sites are read and posted to through
  * the app's browser instead. When the check hasn't been passed there either, the refusal goes on
  * as usual and the user is asked.
  */
@@ -307,14 +308,17 @@ class BrowserRoute(private val inBackground: () -> Boolean = { MimiApplication.i
 
         const val STOP = "(function(){var m=window.__mimi||{},r=m.rNUMBER;if(r){delete m.rNUMBER;r.s.abort();if(r.w)r.w()}return 1})()"
 
-        fun isCheck(response: Response) = response.header("cf-mitigated").equals("challenge", ignoreCase = true)
+        /** Says it outright, so whatever was sent hasn't reached the site. */
+        fun isCheck(response: Response) = response.header("cf-mitigated").equals("challenge", ignoreCase = true) ||
+                SiteHttp.wantsCheck(response)
 
-        /** Cloudflare's check, or its page for connections it doesn't want at all. */
+        /** A check, or Cloudflare's page for connections it doesn't want at all. */
         fun turnsAway(response: Response): Boolean {
             if (isCheck(response)) return true
-            if (response.code !in listOf(403, 429, 503) || response.header("cf-ray") == null) return false
             if (response.header("Content-Type")?.startsWith("text/html", ignoreCase = true) != true) return false
-            return response.peekBody(PEEK).string().contains("/cdn-cgi/")
+            val page = response.peekBody(PEEK).string()
+            return SiteHttp.looksLikeCheck(response.code, page) ||
+                    response.code in listOf(403, 429, 503) && response.header("cf-ray") != null && "/cdn-cgi/" in page
         }
 
         fun originOf(url: HttpUrl): String =

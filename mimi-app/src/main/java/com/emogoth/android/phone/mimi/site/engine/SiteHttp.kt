@@ -208,7 +208,7 @@ class SiteHttp(private val client: OkHttpClient, private val siteId: String, val
         private val TITLE = Regex("<title[^>]*>([^<]*)", RegexOption.IGNORE_CASE)
 
         /** 8chan says it outright, so there is no need to go by what is on the page. */
-        private fun wantsCheck(response: Response) = response.header("X-PoWBlock-Status").equals("required", ignoreCase = true)
+        internal fun wantsCheck(response: Response) = response.header("X-PoWBlock-Status").equals("required", ignoreCase = true)
 
         /** Recognises the pages Cloudflare and similar services put in front of a site. */
         internal fun looksLikeCheck(code: Int, body: String, passed: Boolean = false): Boolean {
